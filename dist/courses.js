@@ -35,7 +35,7 @@ export const COURSE_INFO = [
 ];
 export function courseForPath(path, selected=AUTUMN) {
   const explicit=COURSE_INFO.find(c=>c.prefix===path[0]);if(explicit)return explicit.id;
-  if(['english','day','review','practice'].includes(path[0]))return AUTUMN;
+  if(['english','day','review','practice','drill','mistakes'].includes(path[0]))return AUTUMN;
   if(path[0]==='word')return wordCourse(path[1])||AUTUMN;
   return COURSE_INFO.some(c=>c.id===selected)?selected:AUTUMN;
 }

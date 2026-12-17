@@ -25,6 +25,26 @@ async function login(kv, now) {
   assert.equal(res.status, 200); return { cookie: res.headers.get('set-cookie').split(';')[0], csrf: (await res.json()).csrf, res };
 }
 
+test('drills require login and CSRF, reject audio fields, merge spelling and speaking independently',async()=>{
+  const kv=new KV(),auth=await login(kv);
+  const call=(data,options=auth,route='/api/drills')=>handle(request(route,{...options,...(data?{method:'POST',data}:{})}),env,kv);
+  const post=(writer,sequence,key,value)=>({writer,sequence,fields:{[key]:{actor:writer,clock:sequence,value}}});
+  const miss={score:0,misses:1,lastMiss:Date.now(),spelling:'rom'};
+  const first=post(actorA,1,'d:w002',miss);
+  assert.equal((await call(null,{})).status,401);
+  assert.equal((await call(first,{cookie:auth.cookie})).status,403);
+  assert.equal((await call(post(actorA,1,'s:w002',{...miss,audio:'data'}))).status,400);
+  assert.equal((await call(first,auth,'/api/progress')).status,400);
+  assert.equal((await call(first)).status,200);
+  assert.equal((await call(first)).status,200);
+  assert.equal((await call(post(actorB,1,'s:w002',{score:50,misses:1,lastMiss:4000}))).status,200);
+  assert.equal((await call(post(actorA,2,'d:w002',{...miss,score:100}))).status,200);
+  const {fields}=await (await call()).json();
+  assert.equal(fields['d:w002'].value.score,100);
+  assert.equal(fields['s:w002'].value.score,50);
+  assert.deepEqual((await (await call(null,auth,'/api/progress')).json()).fields,{});
+});
+
 // EdgeOne readers can return string, ArrayBuffer, or any ArrayBufferView.
 function streamedRequest(route, chunks, options = {}) {
   const r = request(route, { ...options, method: 'POST' });

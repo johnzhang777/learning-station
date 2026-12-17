@@ -16,3 +16,18 @@ export const validWordId = id => wordCourse(id)!==null;
 export const positionField = course => COURSE_LIMITS[course]?.position || 'position';
 export const positionRule = field => Object.values(COURSE_LIMITS).find(c=>c.position===field);
 export const isProgressField = name => validWordId(name)||!!positionRule(name);
+
+// One independent result per word and skill. No recordings or transcripts.
+export const MAX_DRILL_FIELDS = 2*(MAX_PROGRESS_FIELDS-Object.keys(COURSE_LIMITS).length);
+export const READING_PASS=80;
+export const isDrillField = name => typeof name==='string' && /^[ds]:/.test(name) && validWordId(name.slice(2));
+export function validDrill(name,v){
+  if(!isDrillField(name)||!v||typeof v!=='object'||Array.isArray(v))return false;
+  const spell=name.startsWith('d:');
+  return Object.keys(v).every(k=>['score','misses','lastMiss','spelling'].includes(k)) &&
+    Number.isInteger(v.score)&&v.score>=0&&v.score<=100&&(!spell||v.score===0||v.score===100) &&
+    Number.isInteger(v.misses)&&v.misses>=0&&v.misses<=99999 &&
+    Number.isSafeInteger(v.lastMiss)&&v.lastMiss>=0&&v.lastMiss<4102444800000 &&
+    (v.misses>0?v.lastMiss>0:v.lastMiss===0&&v.score>=(spell?100:READING_PASS)) &&
+    (v.spelling===undefined||(spell&&v.misses>0&&typeof v.spelling==='string'&&/^[a-zA-Z '-]{1,40}$/.test(v.spelling)));
+}

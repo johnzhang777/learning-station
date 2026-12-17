@@ -1,2 +1,6 @@
 *.pdf binary
 *.mp3 binary
+*.wasm binary
+*.bin binary
+dist/speech/v1/ort* -text -diff
+dist/speech/v1/tokens.txt -text

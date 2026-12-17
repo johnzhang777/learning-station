@@ -16,7 +16,7 @@ const kv = {
   async put(key, value) { const target = path.join(folder, key + '.json'), tmp = target + '.' + crypto.randomUUID() + '.tmp'; await writeFile(tmp, value); await rename(tmp, target); },
   async list({ prefix, cursor, limit }) { const all = (await readdir(folder)).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)).filter(k => k.startsWith(prefix) && (!cursor || k >= cursor)).sort(); const keys = all.slice(0, limit).map(key => ({ key })); return { keys, complete: all.length <= limit, cursor: all[limit] || null }; }
 };
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.mp3': 'audio/mpeg', '.webmanifest': 'application/manifest+json' };
+const types = { '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.mp3': 'audio/mpeg', '.webmanifest': 'application/manifest+json' };
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || `127.0.0.1:${port}`}`);

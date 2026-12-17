@@ -1,5 +1,5 @@
 import {handleCheckins} from './checkin-api.js';
-import {MAX_PROGRESS_FIELDS,validWordId,positionRule} from '../dist/course-schema.js';
+import {MAX_PROGRESS_FIELDS,MAX_DRILL_FIELDS,validWordId,positionRule,validDrill} from '../dist/course-schema.js';
 import { handleFeedback } from './feedback-api.js';
 // Web-standard APIs only: runs in EdgeOne Edge Functions, not Node Functions.
 const encoder = new TextEncoder();
@@ -120,11 +120,16 @@ async function body(request, limit) {
   const bytes = new Uint8Array(size); let offset = 0; for (const c of chunks) { bytes.set(c, offset); offset += c.length; }
   try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { fail('请求格式无效。', 400); }
 }
-export function validateFields(fields) {
-  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.keys(fields).length > MAX_PROGRESS_FIELDS) fail('学习记录格式无效。', 400);
+export function validateFields(fields, drills=false) {
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.keys(fields).length > (drills?MAX_DRILL_FIELDS:MAX_PROGRESS_FIELDS)) fail('学习记录格式无效。', 400);
   const clean = {};
   for (const [name, field] of Object.entries(fields)) {
     if (!field || !Number.isSafeInteger(field.clock) || field.clock < 1 || field.clock > 1e12 || !uuid.test(field.actor)) fail('学习记录版本无效。', 400);
+    if(drills){
+      if(!validDrill(name,field.value))fail('练习记录无效。',400);
+      clean[name]={value:field.value,clock:field.clock,actor:field.actor};
+      continue;
+    }
     const rule=positionRule(name);
     if (rule) {
       if (!field.value || !Number.isInteger(field.value.lastDay) || field.value.lastDay < 1 || field.value.lastDay > rule.days || !Number.isInteger(field.value.lastIndex) || field.value.lastIndex < 0 || field.value.lastIndex > rule.index) fail('学习位置无效。', 400);
@@ -142,14 +147,15 @@ export function mergeFields(target, incoming) {
   }
   return target;
 }
-async function load(kv) {
+async function load(kv,prefix,drills) {
   // Immutable checkpoints: concurrent devices never write over one another.
   // List metadata, then fetch only the newest checkpoint of each writer.
   const writers = new Map(); let cursor;
   do {
-    const page = await cloudOperation('PROGRESS_LIST', () => kv.list({ prefix: 'progress_v2_', limit: 256, ...(cursor ? { cursor } : {}) }));
-    for (const { key } of page.keys) {
-      const match = /^progress_v2_([a-f0-9]{32})_(\d{16})$/.exec(key); if (!match) continue;
+    const page = await cloudOperation('PROGRESS_LIST', () => kv.list({ prefix, limit: 256, ...(cursor ? { cursor } : {}) }));
+    for (const { key } of page.keys??[]) {
+      if(!key.startsWith(prefix))continue;
+      const match = /^([a-f0-9]{32})_(\d{16})$/.exec(key.slice(prefix.length)); if (!match) continue;
       const list = writers.get(match[1]) || []; list.push(key); writers.set(match[1], list);
     }
     if (page.complete) break;
@@ -163,7 +169,7 @@ async function load(kv) {
     const docs = await Promise.all(lists.slice(i, i + 8).map(async keys => {
       for (const key of keys.sort().reverse()) {
         const raw = await cloudOperation('PROGRESS_READ', () => kv.get(key)); if (!raw) continue;
-        return validateFields((await cloudOperation('PROGRESS_PARSE', () => JSON.parse(raw))).fields);
+        return validateFields((await cloudOperation('PROGRESS_PARSE', () => JSON.parse(raw))).fields,drills);
       }
       return {};
     }));
@@ -233,15 +239,17 @@ export async function handle(request, env, kv, { now = Date.now(), clientIp, ver
     if (request.method === 'POST' && !constantEqual(request.headers.get('x-csrf-token') || '', s.nonce)) fail('请刷新页面后再试。', 403);
     if (route === '/api/checkins') return await handleCheckins(request,env,kv,{now,user:s,json,fail,body,digest,cloudOperation});
     if (route === '/api/logout' && request.method === 'POST') return json({ ok: true }, 200, { 'Set-Cookie': cookie(request, '', 0) });
-    if (route === '/api/progress' && request.method === 'GET') {
-      const { fields } = await load(kv);
+    const drills=route==='/api/drills';
+    const prefix=drills?'drills_v1_'+(await digest(s.sub)).slice(0,32)+'_':'progress_v2_';
+    if ((drills||route === '/api/progress') && request.method === 'GET') {
+      const { fields } = await load(kv,prefix,drills);
       return json({ fields, savedAt: now, consistencyDelaySeconds: 60 });
     }
-    if (route === '/api/progress' && request.method === 'POST') {
-      const input = await body(request, 300000);
+    if ((drills||route === '/api/progress') && request.method === 'POST') {
+      const input = await body(request, drills?900000:300000);
       if (!uuid.test(input.writer) || !Number.isSafeInteger(input.sequence) || input.sequence < 1 || input.sequence > 1e15) fail('设备记录格式无效。', 400);
-      const fields = validateFields(input.fields);
-      const key = `progress_v2_${input.writer}_${String(input.sequence).padStart(16, '0')}`;
+      const fields = validateFields(input.fields,drills);
+      const key = prefix+input.writer+'_'+String(input.sequence).padStart(16,'0');
       const doc = { fields, savedAt: now };
       // Await persistence before acknowledging. Retried writes reuse the same key.
       const existing = await cloudOperation('PROGRESS_READ', () => kv.get(key));
