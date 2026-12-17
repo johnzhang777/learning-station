@@ -1,0 +1,16 @@
+Local English reading practice
+
+ZIPA small CR-CTC 500k, AnySpeech (Zhu et al., ACL 2025)
+https://huggingface.co/anyspeech/zipa-small-crctc-500k/tree/dfe87c97662606fa6db90ad06f627d4363314744
+https://github.com/lingjzhu/zipa
+https://aclanthology.org/2025.acl-long.961/
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+The INT8 ONNX file is split at 18,000,000-byte boundaries as zipa-0.bin through
+zipa-3.bin and rejoined byte-for-byte. tokens.txt is unchanged. The scoring
+method is specific to this site. The authors do not endorse these scores.
+
+Microsoft ONNX Runtime Web 1.22.0 (MIT)
+https://www.npmjs.com/package/onnxruntime-web/v/1.22.0
+ort.wasm.min.mjs and ort-wasm-simd-threaded.mjs are served with .js extensions.
+See ort-license.txt and ort-notices.txt for the license and third-party notices.

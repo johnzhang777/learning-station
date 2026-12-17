@@ -127,14 +127,14 @@ test('progress API round trips all six courses and merges a second device withou
   const restored=await (await handle(request('/api/progress','GET',null,auth),env,kv)).json();assert.deepEqual(restored.fields,{...fields,...patch});
 });
 
-test('every distributed MP3 is referenced by a course, and old collections remain byte-for-byte unchanged',async()=>{
+test('every distributed MP3 is referenced by a course, and grade 4 collections match the reviewed data and corrected word durations',async()=>{
   const used=new Set(all.flatMap(c=>Object.values(c.audio.entries).flatMap(accents=>Object.values(accents).flatMap(parts=>Object.values(parts).map(clip=>clip.src.split('/').at(-1))))));
   const actual=await readdir(new URL('../dist/audio/clips/',import.meta.url));assert.deepEqual(actual.filter(p=>p.endsWith('.mp3')).sort(),[...used].sort());
   const originalHashes={
     'data.json':'a1e3c6834fc0ea26dec597d5c898470079f16c196c5aa6f55fbac3ebadff106e',
     'spring-data.json':'cdffa06586dc413430839d6258544fc68739f70092353ea9507d87d8cbfbf50d',
-    'audio-manifest.json':'3f7d40c88a79a48b66f66792090ad9cd95b15576fe731a0551bde6d02e1c9c10',
-    'spring-audio-manifest.json':'0e1c587c97585bb992fcaf15843cddcd1019f71ada0da0fb5383a24a32486216'
+    'audio-manifest.json':'de27ae3e939b6ca142b584ab2f33cf4040f30f91ce150c02821e8528fcd36483',
+    'spring-audio-manifest.json':'d560934a48870c288cb6a17a8e41384634ba3e6876b9ef1136c5d6adcd485cd8'
   };
   for(const [file,expected] of Object.entries(originalHashes))assert.equal(hash(await read('dist/'+file)),expected,file);
 });

@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {COURSE_INFO,courseForPath,courseHref} from '../dist/courses.js';
+import {validDrill,MAX_DRILL_FIELDS} from '../dist/course-schema.js';
+import {spellingScore,readingScore,gradeRound,recordRound,notebook,promptText} from '../dist/grading.js';
+import {features,trimVoice,hearWord} from '../dist/phones.js';
+import {ProgressSync} from '../dist/progress-sync.js';
+import {Voice} from '../dist/voice.js';
+import {validateFields} from '../server/learning-api.js';
+
+const read=path=>readFile(new URL('../dist/'+path,import.meta.url));
+const courses=await Promise.all(COURSE_INFO.map(async info=>JSON.parse(await read(info.data))));
+const words=courses.flatMap(d=>d.entries);
+const fieldsOf=values=>Object.fromEntries(Object.entries(values).map(([k,value])=>[k,{value,actor:'a'.repeat(32),clock:1}]));
+const save=(fields,mode,entries,answers,when=1000)=>{
+  const round=gradeRound(mode,entries,answers);
+  Object.assign(fields,fieldsOf(recordRound(mode,round,fields,when)));
+  return round;
+};
+
+test('every lesson and recall day has distinct Chinese prompts and both scoreable IPA targets',()=>{
+  assert.equal(words.length,2036);
+  for(const course of courses){
+    for(const path of ['drill/1/dictation','drill/1/reading','mistakes','mistakes/reading']){
+      const url=courseHref(path,course.id);
+      assert.equal(courseForPath(url.slice(2).split('/'),courses.at(-1).id),course.id);
+    }
+    const map=new Map(course.entries.map(e=>[e.id,e]));
+    for(const d of course.days.filter(d=>['learn','recall'].includes(d.kind))){
+      const prompts=d.entryIds.map(id=>promptText(map.get(id)));
+      assert.equal(new Set(prompts).size,prompts.length,course.id+' day '+d.id);
+      assert.ok(prompts.every(p=>p&&!/[a-z]/i.test(p)));
+    }
+    for(const e of course.entries){
+      assert.equal(readingScore(e,e.ipaUK),100,e.word);
+      assert.equal(readingScore(e,e.ipaUS),100,e.word);
+      assert.equal(spellingScore(e.word,e.word),100);
+    }
+  }
+  assert.match(promptText(words.find(e=>e.id==='j029')),/过去式/);
+  assert.match(promptText(words.find(e=>e.id==='h038')),/原形/);
+});
+
+test('dictation accepts ordinary input differences and known variants, still tests letters, phrases and tense',()=>{
+  for(const [word,answer] of [['T-shirt',' Ｔ‑SHIRT  '],["o'clock",'o’clock'],['go home','Go    home '],
+    ['Labour Day','labor day'],['kilometre','kilometer'],['programme','Program'],['community centre','Community Center']]){
+    assert.equal(spellingScore(word,answer),100);
+  }
+  for(const [word,answer] of [['room','rom'],['were','was'],['bought','buy'],['go home','gohome'],["o'clock",'oclock'],['team','teams'],['read',''],['clean','clean!']]){
+    assert.equal(spellingScore(word,answer),0);
+  }
+});
+test('blank or unvisited spelling counts after submission and correction keeps history',()=>{
+  const list=words.slice(0,5),fields={};
+  const round=save(fields,'dictation',list,['Clean','rom',null,'mop','bucket']);
+  assert.equal(round.score,60);assert.equal(round.missed.length,2);
+  assert.equal(fields['d:w002'].value.spelling,'rom');
+  assert.deepEqual(notebook(list,fields,'dictation').map(r=>r.entry.word),['room','broom']);
+  assert.equal(notebook(list,fields,'reading').length,0);
+  save(fields,'dictation',list.slice(1,3),['room','boom'],5000);
+  assert.equal(notebook(list,fields,'dictation').length,1);
+  const [fixed]=notebook(list,fields,'dictation',true);
+  assert.equal(fixed.record.spelling,'rom');assert.equal(fixed.record.lastMiss,1000);
+  assert.deepEqual(fields['d:w003'].value,{misses:2,lastMiss:5000,spelling:'boom',score:0});
+  save(fields,'dictation',[list[1]],['romm'],6000);
+  assert.equal(notebook(list,fields,'dictation')[0].record.misses,2);
+  assert.equal(notebook(list,fields,'dictation',true).length,0);
+  assert.equal(notebook(courses[1].entries,fields,'dictation').length,0);
+});
+test('reading is phonetic, respects different senses of read, and excludes failed or skipped takes',()=>{
+  const [clean,room,broom]=words;
+  assert.equal(readingScore(clean,'klin'),100);
+  assert.ok(readingScore(room,'klin')<80);
+  assert.ok(readingScore(broom,'ɹum')<80);
+  const now=words.find(e=>e.id==='h038'),past=words.find(e=>e.id==='j029');
+  assert.equal(readingScore(now,'ɹid'),100);assert.ok(readingScore(now,'ɹɛd')<80);
+  assert.equal(readingScore(past,'ɹɛd'),100);assert.ok(readingScore(past,'ɹid')<80);
+  assert.equal(readingScore(clean,''),null);
+  const fields={};
+  const round=save(fields,'reading',[clean,room,broom],[80,70,null]);
+  assert.equal(round.count,2);assert.equal(round.score,75);assert.equal(round.missed.length,1);
+  assert.equal(save(fields,'reading',[room],[null]).score,null);
+  assert.equal(fields['s:w003'],undefined);
+  save(fields,'dictation',[room],['room']);
+  assert.equal(notebook(words,fields,'reading').length,1);
+  save(fields,'reading',[room],[93]);
+  assert.equal(notebook(words,fields,'reading',true).length,1);
+});
+test('reject silence and clicks before inference, emit finite filterbank values for voice',async()=>{
+  const pcm=new Float32Array(16000);
+  assert.equal(trimVoice(pcm),null);
+  pcm[200]=1;
+  assert.equal(await hearWord(null,null,null,pcm), '');
+  for(let i=2000;i<6800;i++)pcm[i]=.2*Math.sin(i*.31);
+  const x=features(trimVoice(pcm));
+  assert.ok(x.length>80*40&&x.length%80===0&&x.every(Number.isFinite));
+});
+test('guest notebook is isolated, an offline signed-in round retries atomically after reload',async()=>{
+  const data=new Map(),storage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+  let online=false,sent;
+  const opts={storage,drillOwner:'user-test',notify:()=>{},apply:()=>{},api:async(path,o)=>{
+    assert.equal(path,'/api/drills');if(!online)throw Error('offline');
+    if(o?.method){sent=JSON.parse(o.body);return {};}
+    return {fields:{}};
+  }};
+  const pending=recordRound('dictation',gradeRound('dictation',words.slice(0,2),['wrong','room']),{});
+  let a=new ProgressSync(opts);a.changeMany(pending);await a.flush();a.stop();
+  const guest=new ProgressSync({...opts,drillOwner:'guest',localOnly:true});
+  await guest.start();assert.deepEqual(guest.fields,{});guest.stop();
+  online=true;a=new ProgressSync(opts);await a.start();a.stop();
+  assert.deepEqual(Object.keys(sent.fields),['d:w001','d:w002']);
+  assert.equal(sent.fields['d:w001'].value.misses,1);assert.equal(a.pending,null);
+});
+test('drill schema excludes arbitrary payloads and all possible fields fit one checkpoint',()=>{
+  const max={score:100,misses:99999,lastMiss:4102444799999};
+  const fields={};
+  for(const e of words){
+    for(const prefix of ['d:','s:']){
+      const value=prefix==='d:'?{...max,spelling:'x'.repeat(40)}:max;
+      fields[prefix+e.id]={value,actor:'b'.repeat(32),clock:1e12};
+    }
+  }
+  assert.equal(Object.keys(fields).length,MAX_DRILL_FIELDS);
+  assert.deepEqual(validateFields(fields,true),fields);
+  assert.ok(Buffer.byteLength(JSON.stringify(fields))+256<900000);
+  for(const [k,v] of [['w001',max],['s:w001',{...max,spelling:'test'}],['d:w001',{...max,audio:'test'}],
+    ['d:w001',{...max,score:60}],['s:w001',{...max,misses:-1}],['s:w001',{...max,score:101}],
+    ['d:s001',{...max,spelling:'<script>'}],['d:w001',{...max,spelling:'x'.repeat(41)}],['s:j286',max]]){
+    assert.equal(validDrill(k,v),false);assert.throws(()=>validateFields(fieldsOf({[k]:v}),true));
+  }
+});
+test('local model and WASM hashes match pinned upstream assets, large files excluded from app install',async()=>{
+  const worker=String(await read('speech-worker.js')),sw=String(await read('sw.js'));
+  const hash=createHash('sha256');
+  for(const file of ['zipa-0.bin','zipa-1.bin','zipa-2.bin','zipa-3.bin','tokens.txt','ort-wasm-simd-threaded.wasm']){
+    const bytes=await read('speech/v1/'+file);assert.ok(bytes.length<25000000);
+    assert.ok(worker.includes(createHash('sha256').update(bytes).digest('hex')));
+    if(file.endsWith('.bin'))hash.update(bytes);
+  }
+  assert.equal(hash.digest('hex'),'d0e28b68164e8b1fbd6105100c01798828aa0855000ce9bbbd1a2cec233adf13');
+  assert.doesNotMatch(sw.match(/const CORE=.*/)[0],/speech\/v1/);
+  assert.doesNotMatch(worker,/https?:|getUserMedia/);
+});
+test('cancelled permission request closes late mic stream and does not score',async t=>{
+  let grant,stopped=0;
+  const mock=(obj,key,value)=>{
+    const prev=Object.getOwnPropertyDescriptor(obj,key);
+    Object.defineProperty(obj,key,{value,configurable:true});
+    t.after(()=>prev?Object.defineProperty(obj,key,prev):delete obj[key]);
+  };
+  mock(globalThis,'window',{isSecureContext:true});
+  mock(globalThis,'AudioContext',class{
+    audioWorklet={addModule:async()=>{}};
+    async resume(){} async close(){}
+  });
+  mock(navigator,'mediaDevices',{getUserMedia:()=>new Promise(resolve=>grant=resolve)});
+  const v=new Voice(()=>{});v.phase='ready';
+  const pending=v.start(()=>assert.fail('should not score'));
+  v.destroy();grant({getTracks:()=>[{stop(){stopped++;}}]});
+  await pending;assert.equal(stopped,1);assert.equal(v.phase,'idle');assert.equal(v.take,null);
+});
