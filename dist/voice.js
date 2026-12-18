@@ -51,7 +51,7 @@ export class Voice {
     }catch(error){
       if(version!==this.version)return;
       this.reset();
-      this.set('ready',error.name==='NotAllowedError'?'麦克风权限未开启。请在地址栏的站点设置中允许麦克风，或先跳过。':'麦克风暂时不可用。检查设备后重试，或先跳过。');
+      this.set('ready',error.name==='NotAllowedError'?'麦克风权限未开启。请在浏览器的站点设置中允许麦克风，再重新朗读。':'麦克风暂时不可用。请检查设备后重新朗读。');
     }
   }
   release(){

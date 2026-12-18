@@ -10,15 +10,26 @@ async function decode(url,signal){
 
 // Only called after submission. The default path uses existing word MP3s.
 // Recordings never enter a URL, a request body or browser storage.
-export async function compareRound(list,takes,clips,accent,signal,read=decode){
+export async function compareRound(list,takes,clips,accent,signal,read=decode,progress=()=>{}){
   const sources=list.map(e=>clips[e.id]?.[accent]?.word?.src);
-  const refs=await Promise.all(sources.map(async src=>{
-    if(!src)return null;
-    try{return fingerprint(await read(src,signal));}catch{return null;}
-  }));
-  signal.throwIfAborted();
-  if(takes.some((take,i)=>take&&!refs[i]))throw Error('missing reference');
-  return takes.map((pcm,i)=>pcm?similarity(fingerprint(pcm),refs[i],refs):null);
+  // Bound memory and work for month-long sets. Compare to the target
+  // and nearby alternatives without building a quadratic distance matrix.
+  const scores=[];
+  for(let offset=0;offset<list.length;offset+=5){
+    signal.throwIfAborted();
+    const refs=await Promise.all(sources.slice(offset,offset+5).map(async src=>{
+      if(!src)return null;
+      try{return fingerprint(await read(src,signal));}catch{return null;}
+    }));
+    signal.throwIfAborted();
+    for(const [i,ref] of refs.entries()){
+      const pcm=takes[offset+i];
+      if(pcm&&!ref)throw Error('missing reference');
+      scores.push(pcm?similarity(fingerprint(pcm),ref,refs):null);
+    }
+    if(list.length>5)progress(scores.length);
+  }
+  return scores;
 }
 
 // Optional phoneme mode retains the original verified, cacheable assets.

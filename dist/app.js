@@ -2,6 +2,7 @@ import {CheckinBoard} from './checkins.js';
 import { AUTUMN, COURSE_INFO, COURSE_TITLE, COURSE_LIMITS, validWordId, courseForPath, positionField, audioEntries, isCoursePrefix, courseHref as hrefForCourse } from './courses.js';
 import { FeedbackBoard, createFeedbackGate } from './feedback.js';
 import { ProgressSync } from './progress-sync.js';
+import {reviewSet,shuffleReview} from './review.js';
 import { Drills,drillLinks } from './drills.js';
 import { validDrill } from './course-schema.js';
 // Normal URLs use account login; ?local=1 keeps public listening available.
@@ -39,6 +40,7 @@ if(![2,3,5,8].includes(Number(state.gap))) state.gap = 3;
 if(!state.status || typeof state.status !== 'object' || Array.isArray(state.status)) state.status = {};
 if(!state.positions||typeof state.positions!=='object'||Array.isArray(state.positions))state.positions={[AUTUMN]:{lastDay:state.lastDay,lastIndex:state.lastIndex}};
 let data, audioMap, entries, days, wordBack = '#/english', currentView = {};
+let reviewDeck=null,previewOpen=false;
 let reviewType = 'week', reviewWeek = 1, reviewMonth = 0, hideEnglish = false, revealed = new Set();
 let toastTimer;
 let account = null, recordSync = null, syncMessage = '正在读取云端记录…';
@@ -207,7 +209,7 @@ function selectCourse(course){
   if(data?.id===course)return;
   if(data)state.positions[data.id]={lastDay:state.lastDay,lastIndex:state.lastIndex};
   data=courseData.get(course)||courseData.get(AUTUMN);days=new Map(data.days.map(d=>[d.id,d]));state.courseId=data.id;syncPositionToState();
-  reviewWeek=safeDay().week;reviewMonth=0;revealed.clear();saveDeviceState();
+  reviewWeek=safeDay().week;reviewMonth=0;reviewType="week";reviewDeck=null;previewOpen=false;revealed.clear();saveDeviceState();
 }
 function applyProgressFields(fields){
   const status={};for(const[id,f]of Object.entries(fields))if(validWordId(id)&&entries.has(id)&&['learned','practice'].includes(f.value))status[id]=f.value;
@@ -222,7 +224,51 @@ function settings(){return legacySettings()+`<section class="panel feedback-entr
 function moduleNav(active){return `<nav class="module-nav" aria-label="英语资料导航"><a class="${active==='catalog'?'active':''}" href="${courseHref('english')}">周次 / 日期</a><a class="${active==='review'?'active':''}" href="${courseHref('review')}">周月复习</a><a class="${active==='practice'?'active':''}" href="${courseHref('practice')}">再练词 <span>${data.entries.filter(e=>state.status[e.id]==='practice').length||''}</span></a>${data.stories?`<a class="${active==='stories'?'active':''}" href="${courseHref('stories')}">短文复习</a>`:''}<a href="${courseHref('mistakes')}">错题本</a></nav>`;}
 function weekCard(w){return `<details class="week-card" ${w.number===safeDay().week?'open':''}><summary><span class="week-label">${esc(w.icon)} 第 ${w.number} 周</span><h3>${esc(w.theme)}</h3><span class="week-date">${dateLabel(w.startDate)}开始 · ${w.learnSlots!=null?(w.learnSlots?`${w.learnSlots}次词汇积累`:'短文与词汇复习'):'25个词'}</span>${I('down')}</summary><div class="week-days">${w.dayIds.map(id=>{const d=days.get(id),label=d.storyId?'短文＋词汇回顾':d.kind==='learn'?'5个词':d.kind==='recall'?`回顾${d.entryIds.length}词`:d.kind==='review'?`复习${d.entryIds.length}词`:'休息';return `<a class="day-button ${d.kind}" href="${lessonHash(d)}">${weekdayName(d.weekday)} · ${shortDate(d.date)}<span>Day ${d.id} · ${label}</span></a>`;}).join('')}</div></details>`;}
 function catalog(){currentView={type:'catalog'};return `${backLink('学习资料','#/library')}${pageTop(currentCourseLabel()+' · 每天五个词',COURSE_INFO.find(c=>c.id===data.id)?.description||'找纸上的 Day，或者直接搜单词。',`${data.weeks.length}周 · 英美双口音`)}${moduleNav('catalog')}${drillLinks(safeDay(),courseHref,'Day '+safeDay().id+' 课后练习')}<div class="catalog-toolbar"><label class="search-box">${I('search')}<input id="word-search" type="search" placeholder="搜英文单词或中文意思，如 classroom / 教室" autocomplete="off" aria-label="搜索英文单词或中文意思"></label><form id="day-jump" class="day-jump"><label for="jump-number">跳到 Day</label><input id="jump-number" type="number" inputmode="numeric" min="1" max="${data.days.length}" placeholder="32" required><button type="submit" class="btn secondary">前往${I('arrow')}</button></form></div><section id="catalog-content"><div class="week-grid">${data.weeks.map(weekCard).join('')}</div></section>`;}
-function review(){const content=legacyReview();if(!data.stories||reviewType!=='week')return content;const w=data.weeks[Math.max(0,Math.min(data.weeks.length-1,reviewWeek-1))];return content.replace('<div class="month-tabs">',`${w.storyIds.length?`<section class="reading-week-links">本周短文：${w.storyIds.map(id=>{const s=data.stories.find(s=>s.id===id);return `<a href="${courseHref(`story/${id}`)}">${esc(s.title)}</a>`;}).join('')}</section>`:''}<div class="month-tabs">`);}
+function review(){
+  const weekly=reviewType==='week';
+  const group=reviewSet(data,reviewType,weekly?reviewWeek:reviewMonth);
+  if(!group)return catalog();
+  const key=[data.id,group.type,group.index].join('/');
+  if(reviewDeck?.key!==key){
+    reviewDeck={key,ids:shuffleReview(group.entryIds)};
+    revealed.clear();
+  }
+  const ids=reviewDeck.ids;
+  currentView={type:'review',entryIds:ids};
+  const path='review/'+reviewType+'/'+group.index;
+  const w=data.weeks.find(w=>w.number===reviewWeek);
+  const stories=weekly&&w?.storyIds?.length?'<section class="reading-week-links">本周短文 '+w.storyIds.map(id=>{
+    const s=data.stories.find(s=>s.id===id);
+    return '<a href="'+courseHref('story/'+id)+'">'+esc(s.title)+'</a>';
+  }).join('')+'</section>':'';
+  const selector=weekly?
+    '<select id="review-week" aria-label="选择复习周次">'+data.weeks.map(x=>'<option value="'+x.number+'" '+(x.number===reviewWeek?'selected':'')+'>第'+x.number+'周 · '+esc(x.theme)+'</option>').join('')+'</select>':
+    '<select id="review-month" aria-label="选择复习月份">'+data.monthlyReviews.map((x,n)=>'<option value="'+n+'" '+(n===reviewMonth?'selected':'')+'>'+x.year+'年'+x.month+'月 · '+x.entryIds.length+'词</option>').join('')+'</select>';
+  return backLink('学习资料','#/library')+pageTop('周月复习',currentCourseLabel()+' · 看中文，先朗读，再默写。')+moduleNav('review')+
+    '<div class="month-tabs"><button data-action="review-type" data-type="week" class="'+(weekly?'selected':'')+'">周六复习</button>'+
+    '<button data-action="review-type" data-type="month" class="'+(weekly?'':'selected')+'">月度复习</button></div>'+
+    '<section class="panel review-start"><div class="review-controls">'+selector+
+    '<a class="btn primary" data-review-start href="'+courseHref(path+'/start')+'">'+I('play')+'开始听写 · '+ids.length+' 词</a></div>'+
+    '<p>每轮随机排序。先录音再写英文，交卷后一起看成绩、听录音。</p></section>'+stories+
+    '<details class="review-preview" '+(previewOpen?'open':'')+'><summary>复习词卡与示范音频 · '+ids.length+' 词</summary>'+
+    '<div class="review-controls"><button class="btn secondary" data-action="review-audio">'+I('play')+'随机顺序听词</button>'+
+    '<button class="btn secondary" data-action="reshuffle">重新打乱</button>'+
+    '<label class="review-mode"><input id="hide-english" type="checkbox" '+(hideEnglish?'checked':'')+'>先看中文，自己回想</label></div>'+
+    '<div class="accent-row" style="margin-bottom:17px"><span>当前声音</span>'+['us','uk'].map(a=>
+      '<button data-action="accent" data-accent="'+a+'" class="'+(state.accent===a?'selected':'')+'" aria-pressed="'+(state.accent===a)+'">'+accentName(a)+'</button>').join('')+'</div>'+
+    '<div class="review-grid">'+ids.map(id=>reviewCard(entries.get(id))).join('')+'</div></details>';
+}
+function reviewDrill(group){
+  currentView={type:'drill',review:group};
+  return '<div class="drill-shell">'+backLink('返回周月复习',courseHref('review/'+group.type+'/'+group.index))+'<div id="drill-root"></div></div>';
+}
+function selectReview(type,index){
+  reviewType=type;
+  if(type==='week')reviewWeek=index;
+  else reviewMonth=index;
+  previewOpen=false;
+  routeTo(courseHref('review/'+type+'/'+index));
+}
 function readings(){currentView={type:'stories'};return `${backLink('学习资料','#/library')}${pageTop('学期短文复习',`${COURSE_INFO.find(c=>c.id===data.id)?.reviewPeriod||''} · 完整学习周每周2-3篇，读一读，再用学过的词说自己的话。`,`${data.stories.length}篇生活故事`)}${moduleNav('stories')}<div class="reading-grid">${data.stories.map(s=>`<article class="panel reading-summary"><span class="pill">${dateLabel(s.date)} · 第${s.number}篇</span><h2>${esc(s.title)}</h2><p>${esc(s.titleEn)}</p><small>约${s.wordCount}词 · 英美整篇与逐句听读</small><a class="btn primary" href="${courseHref(`story/${s.id}`)}">打开短文${I('arrow')}</a></article>`).join('')}</div>`;}
 function storyView(storyId){
   const s=data.stories.find(s=>s.id===storyId);if(!s)return readings();
@@ -249,7 +295,7 @@ function searchResults(query){
 const posName = p => ({'n.':'名词','v.':'动词','adj.':'形容词','adv.':'副词','pron.':'代词','det.':'限定词','num.':'数词','prep.':'介词','conj.':'连词'}[p] || p);
 function exampleHtml(e,index){const x=e.examples[index],part=`ex${index+1}`;return `<section class="example"><div class="example-head"><span class="example-tag">例句 ${index?'② · 换个场景':'① · 先练这一句'}</span><button class="play-small" data-action="play" data-entry="${e.id}" data-part="${part}" aria-label="用${accentName(state.accent)}朗读例句${index+1}">${I('speaker')}听${accentName(state.accent)}</button></div><p class="example-en soundtarget" data-sound-entry="${e.id}" data-sound-part="${part}">${esc(x.en)}</p><p class="example-zh">${esc(x.zh)}</p><p class="example-scene">${I('chat')}${esc(x.scene)}</p></section>`;}
 function legacyLesson(d,index,back){
-  if(d.kind==='review'){reviewType='week';reviewWeek=d.week;return review();}
+  if(d.kind==='review'){reviewType='week';reviewWeek=d.week;return reviewDrill(reviewSet(data,'week',d.week));}
   if(d.kind==='rest'){currentView={type:'rest'};return `${backLink('周次 / 日期','#/english')}${pageTop(`Day ${d.id} · 周日休息`,`${d.date.slice(0,4)}年${dateLabel(d.date)} · 第${d.week}周`)}<section class="empty"><span class="rest-art">🌿</span><h2>今天，去玩一会儿吧。</h2><p>休息也是计划的一部分。想听学过的词，随时回来。</p><a href="#/practice" class="btn secondary">看看再练词${I('arrow')}</a></section>`;}
   index=Math.max(0,Math.min(d.entryIds.length-1,Number(index)||0));
   const e=entries.get(d.entryIds[index]),w=data.weeks[d.week-1];
@@ -257,12 +303,6 @@ function legacyLesson(d,index,back){
   return `${backLink(back?'返回刚才的列表':'周次 / 日期',back||'#/english')}${pageTop(w.theme,`第${d.week}周 · Day ${d.id} · ${d.date.slice(0,4)}年${dateLabel(d.date)} ${weekdayName(d.weekday)}`)}<div class="lesson-layout"><aside class="lesson-side"><p>${d.kind==='recall'?'今日回顾的词':'这一天的五个词'}</p><nav class="word-tabs" aria-label="这一天的单词">${d.entryIds.map((id,n)=>{const word=entries.get(id);return `<a class="word-tab ${n===index?'selected':''}" href="${lessonHash(d,n)}" ${n===index?'aria-current="page"':''}><span class="tab-number">${n+1}</span><span class="tab-word">${esc(word.word)}</span>${state.status[id]==='learned'?`<small>${I('check')}</small>`:''}</a>`;}).join('')}</nav><p class="day-note">先听一遍，再跟着读。<br>例句①学会了，再试例句②。<br>不用一下子背完。</p><button class="btn secondary wide" style="margin-top:17px;font-size:12px" data-action="day-audio" data-day="${d.id}">${I('headphones')}听这天的${d.entryIds.length}个词</button><button class="btn secondary wide" style="margin-top:9px;font-size:12px" data-action="day-full" data-day="${d.id}">${I("play")}连听词和例句</button></aside><div class="lesson-main"><div class="lesson-meta"><span>看单词，听声音，再跟读。</span><span class="lesson-counter">第 ${index+1} / ${d.entryIds.length} 个</span></div><article class="word-card"><div class="word-title-row"><div><h2 class="word-heading">${esc(e.word)}</h2><p class="word-meaning"><span class="pos">${esc(posName(e.pos))}</span>${esc(e.meaning)}</p>${e.category?`<span class="word-source">${e.category==='core'?'教材词 · '+esc(e.sourceTag)+(e.source?.textbookPage?' · p.'+e.source.textbookPage:'')+(d.repeatedIds?.includes(e.id)?' · 本学期复现':''):'适龄拓展词'}</span>`:''}</div><button class="star-button ${state.status[e.id]==='practice'?'selected':''}" data-action="status" data-entry="${e.id}" data-status="practice" aria-pressed="${state.status[e.id]==='practice'}" aria-label="${state.status[e.id]==='practice'?'移出再练词':'加入再练词'}">${I('star')}</button></div><div class="pronunciation-grid soundtarget" data-sound-entry="${e.id}" data-sound-part="word">${['us','uk'].map(a=>`<button class="pronunciation ${state.accent===a?'active':''}" data-action="play" data-entry="${e.id}" data-part="word" data-accent="${a}" aria-label="听${accentName(a)}单词读音"><span><small>${accentName(a)} · ${a==='uk'?'UK':'US'}</small><span class="ipa">${esc(a==='uk'?e.ipaUK:e.ipaUS)}</span></span><span class="speaker">${I('speaker')}</span></button>`).join('')}</div>${e.ipaNote?`<p class="quiet-note">${esc(e.ipaNote)}</p>`:''}${exampleHtml(e,0)}<details id="example-two" class="second-example"><summary>${I('down')}例句② · 再换一个场景</summary>${exampleHtml(e,1)}</details><div class="practice-controls"><button class="btn primary" data-action="group" data-entry="${e.id}">${I('headphones')}听一组并跟读</button></div>${playbackSpeedControl('lesson-rate')}<div class="accent-row"><span>这次跟读：</span>${['us','uk'].map(a=>`<button data-action="accent" data-accent="${a}" class="${state.accent===a?'selected':''}" aria-pressed="${state.accent===a}">${accentName(a)}</button>`).join('')}<span>留 ${state.gap} 秒跟读</span></div></article><div class="status-buttons"><button class="status-button learned ${state.status[e.id]==='learned'?'selected':''}" data-action="status" data-entry="${e.id}" data-status="learned" aria-pressed="${state.status[e.id]==='learned'}">${I('check')}会读了</button><button class="status-button practice ${state.status[e.id]==='practice'?'selected':''}" data-action="status" data-entry="${e.id}" data-status="practice" aria-pressed="${state.status[e.id]==='practice'}">${I('repeat')}还想练</button></div>${drillLinks(d,courseHref,index===d.entryIds.length-1?'学完了，来练一练':'Day '+d.id+' 课后练习')}<div class="lesson-pagination"><button class="btn" data-action="previous" ${index===0?'disabled':''}>${I('left')}上一个</button>${index===d.entryIds.length-1?`<button class="btn" data-action="next-day" data-day="${d.id}">学完这天，选下一天${I('arrow')}</button>`:`<button class="btn" data-action="next">下一个${I('arrow')}</button>`}</div><p class="tip">“会读了”是你给自己的标记。听过一次，也可以再练一练。</p></div></div>`;
 }
 function reviewCard(e){const concealed=hideEnglish&&!revealed.has(e.id);return `<article class="review-card" data-entry="${e.id}"><p class="review-zh">${esc(e.meaning)}</p>${concealed?`<button class="reveal-button" data-action="reveal" data-entry="${e.id}">点开核对英文</button>`:`<p class="review-en soundtarget" data-sound-entry="${e.id}" data-sound-part="word">${esc(e.word)}</p>`}<div class="review-card-bottom"><button class="text-link" data-action="open-word" data-entry="${e.id}">看例句${I('arrow')}</button><button class="icon-button" data-action="${concealed?'reveal-play':'play'}" data-entry="${e.id}" data-part="word" aria-label="${concealed?'核对并听':`听${accentName(state.accent)}`} ${esc(e.word)}">${I('speaker')}</button></div></article>`;}
-function legacyReview(){
-  currentView={type:'review'};const w=data.weeks[Math.max(0,Math.min(data.weeks.length-1,reviewWeek-1))],m=data.monthlyReviews[reviewMonth]||data.monthlyReviews[0];
-  const ids=reviewType==='week'?(w.reviewIds||days.get(w.number*7-1).entryIds):m.entryIds;
-  currentView.entryIds=ids;
-  return `${backLink('学习资料','#/library')}${pageTop('把学过的，再听一遍','先看中文想一想，再核对英文和读音。')}${moduleNav('review')}<div class="month-tabs"><button data-action="review-type" data-type="week" class="${reviewType==='week'?'selected':''}">周六复习</button><button data-action="review-type" data-type="month" class="${reviewType==='month'?'selected':''}">月度复习</button></div><div class="review-controls">${reviewType==='week'?`<select id="review-week" aria-label="选择复习周次">${data.weeks.map(x=>`<option value="${x.number}" ${x.number===w.number?'selected':''}>第${x.number}周 · ${esc(x.theme)}</option>`).join('')}</select>`:`<select id="review-month" aria-label="选择复习月份">${data.monthlyReviews.map((x,n)=>`<option value="${n}" ${n===reviewMonth?'selected':''}>${x.year}年${x.month}月 · ${x.count}词</option>`).join('')}</select>`}<button class="btn primary" data-action="review-audio">${I('play')}顺序听${ids.length}词</button><label class="review-mode"><input id="hide-english" type="checkbox" ${hideEnglish?'checked':''}>先看中文，自己回想</label></div><div class="accent-row" style="margin-bottom:17px"><span>当前声音：</span>${['us','uk'].map(a=>`<button data-action="accent" data-accent="${a}" class="${state.accent===a?'selected':''}">${accentName(a)}</button>`).join('')}</div>${reviewType==='week'?`<div class="review-grid">${ids.map(id=>reviewCard(entries.get(id))).join('')}</div>`:m.groups.map(g=>`<h3 class="review-group-label">${esc(g.theme)} · ${g.entryIds.length}词</h3><div class="review-grid">${g.entryIds.map(id=>reviewCard(entries.get(id))).join('')}</div>`).join('')}`;
-}
 function practice(){
   const ids=data.entries.filter(e=>state.status[e.id]==='practice').map(e=>e.id);currentView={type:'practice',entryIds:ids};
   return `${backLink('学习资料','#/library')}${pageTop('再练词','想听多少遍都可以，每次会一点。',`${ids.length}个词`)}${moduleNav('practice')}${ids.length?`<div class="practice-summary"><span>这些是你选的“还想练”。</span><button class="text-link" data-action="review-audio">${I('play')}顺序听一遍</button></div><div class="review-grid">${ids.map(id=>reviewCard(entries.get(id))).join('')}</div><p class="quiet-note">会读了？打开词卡，给它标一下“会读了”，它就会从这里移出。</p>`:`<section class="empty"><span class="empty-icon">🌱</span><h2>这里等着你想再练的词</h2><p>学习时点“还想练”或小星星，就能把单词放到这里。</p><a class="btn primary" href="${lessonHash(safeDay(),state.lastIndex)}">继续学五个词${I('arrow')}</a></section>`}`;
@@ -277,19 +317,31 @@ function syncLessonToItem(item){
 }
 function renderRoute({stop=true,scroll=true}={}){
   if(!data)return;if(!LOCAL_MODE&&!account){showLogin();return;}
+  if(stop&&scroll){clearTimeout(toastTimer);$('#toast').hidden=true;}
   drills?.dispose();drills=null;
   if(stop)player?.stop();
   const path=(location.hash||'#/home').replace(/^#\//,'').split('/');
   selectCourse(courseForPath(path,state.courseId));if(isCoursePrefix(path[0]))path.shift();
   const page=path[0]||'home';let html,nav='library';
+  if(page!=='review'){reviewDeck=null;previewOpen=false;}
+  currentView={};
   if(page==='home'){html=home();nav='home';}
   else if(page==='library')html=library();
   else if(page==='english')html=catalog();
-  else if(page==='review')html=review();
+  else if(page==='review'){
+    const type=path[1],index=Number(path[2]);
+    const group=['week','month'].includes(type)&&Number.isInteger(index)?reviewSet(data,type,index):null;
+    if(group){
+      reviewType=type;
+      if(type==='week')reviewWeek=index;else reviewMonth=index;
+    }
+    html=group&&path[3]==='start'?reviewDrill(group):review();
+  }
   else if(page==='practice')html=practice();
   else if(page==='mistakes'||page==='drill'){
     const isBook=page==='mistakes',d=isBook?safeDay():days.get(Number(path[1]));
-    if(!d?.entryIds.length||!['learn','recall'].includes(d.kind))html=catalog();
+    if(!isBook&&d?.kind==='review')html=reviewDrill(reviewSet(data,'week',d.week));
+    else if(!d?.entryIds.length||!['learn','recall'].includes(d.kind))html=catalog();
     else{
       currentView={type:'drill',day:d.id};
       const back=isBook?backLink('周次 / 日期',courseHref('english')):backLink('返回这天的词卡',lessonHash(d,d.id===state.lastDay?state.lastIndex:0));
@@ -310,8 +362,8 @@ function renderRoute({stop=true,scroll=true}={}){
   else html=`${pageTop('这页暂时找不到','回到目录，重新选择一个 Day 吧。')}<a class="btn primary" href="${courseHref('english')}">打开目录${I('arrow')}</a>`;
   $('#main').innerHTML=`<div class="page-enter">${courseLinks(html)}</div>`;
   if(currentView.type==='drill'){
-    drills=new Drills({root:$('#drill-root'),course:data,day:days.get(currentView.day),
-      mode:page==='mistakes'?path[1]:path[2],notebookView:page==='mistakes',href:courseHref,
+    drills=new Drills({root:$('#drill-root'),course:data,day:days.get(currentView.day),reviewGroup:currentView.review,
+      mode:currentView.review?'dictation':page==='mistakes'?path[1]:path[2],notebookView:page==='mistakes',href:courseHref,
       clips:audioMap.entries,sync:drillSync,accent:state.accent,rate:state.rate,toast,label:currentCourseLabel(),local:LOCAL_MODE});
   }
   if(currentView.type==='checkins'){const owner=LOCAL_MODE?'local':account.username;if(!checkinBoard||checkinBoard.owner!==owner)checkinBoard=new CheckinBoard({localOnly:LOCAL_MODE,owner,api,toast});checkinBoard.mount($('#checkins-root'));}
@@ -322,7 +374,9 @@ function renderRoute({stop=true,scroll=true}={}){
   $$('[data-nav]').forEach(a=>{const active=a.dataset.nav===nav;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
   const titles={library:'学习资料',english:'学习日历',review:'周月复习',practice:'再练词',mistakes:'错题本',
     drill:path[2]==='reading'?'开口读':'每日听写',settings:'设置',checkins:'签到',feedback:'留言板',stories:'短文复习',story:'短文复习'};
-  const section=currentView.type==='lesson'?entries.get(currentView.entry).word:titles[page];
+  const preview=$('.review-preview');
+  if(preview)preview.ontoggle=()=>{if(preview.isConnected)previewOpen=preview.open;};
+  const section=currentView.type==='lesson'?entries.get(currentView.entry).word:currentView.review?.title||titles[page];
   document.title='听听学堂 · '+(section||'每天五个词');
   if(scroll){window.scrollTo({top:0,behavior:'instant'});($('#spelling')||$('#main')).focus({preventScroll:true});}else player.highlight();
 }
@@ -338,7 +392,7 @@ document.addEventListener('click',event=>{
   if(a==='feedback-gate'){if(feedbackGate.tap()){feedbackUnlocked=true;$('#toast').hidden=true;clearTimeout(toastTimer);try{sessionStorage.setItem('listening-feedback-open','1');}catch{}routeTo('#/feedback');}else toast('该模块尚在开发');}
   else if(a==='story-audio')one(id,'passage',button.dataset.accent);
   else if(a==='story-queue'){const story=data.stories.find(s=>s.id===button.dataset.story);player.run(story.sentences.map(s=>({entry:s.id,part:'sentence'})),story.titleEn);}
-  else if(a==='story-review'){reviewType='week';reviewWeek=days.get(Number(button.dataset.day)).week;routeTo('#/review');}
+  else if(a==='story-review')selectReview('week',days.get(Number(button.dataset.day)).week);
   else if(a==='logout'){logout();}
   else if(a==='sync-now'){syncAll().then(()=>{if(account)renderRoute({stop:false,scroll:false});});}
   else if(a==='search'){routeTo('#/english');setTimeout(()=>$('#word-search')?.focus(),50);}
@@ -355,7 +409,10 @@ document.addEventListener('click',event=>{
   else if(a==='previous'||a==='next'){const d=days.get(currentView.day);routeTo(lessonHash(d,currentView.index+(a==='next'?1:-1)));}
   else if(a==='next-day'){const n=Number(button.dataset.day)+1;if(days.has(n))routeTo(lessonHash(days.get(n)));else routeTo('#/review');}
   else if(a==='open-word'){wordBack=location.hash;routeTo(`#/word/${id}`);}
-  else if(a==='review-type'){reviewType=button.dataset.type;revealed.clear();renderRoute();}
+  else if(a==='review-type')selectReview(button.dataset.type,button.dataset.type==='week'?reviewWeek:reviewMonth);
+  else if(a==='reshuffle'&&reviewDeck){
+    reviewDeck.ids=shuffleReview(reviewDeck.ids);revealed.clear();previewOpen=true;renderRoute({scroll:false});
+  }
   else if(a==='reveal'||a==='reveal-play'){revealed.add(id);renderRoute({stop:false,scroll:false});if(a==='reveal-play')one(id);}
   else if(a==='export'){
     const blob=new Blob([JSON.stringify({format:'listening-station-v1',collection:data.id,savedAt:new Date().toISOString(),state,drills:drillBackup()},null,2)],{type:'application/json'});
@@ -372,8 +429,8 @@ document.addEventListener('input',event=>{
 document.addEventListener('submit',event=>{if(event.target.id==='day-jump'){event.preventDefault();const n=Number($('#jump-number').value);if(days.has(n))routeTo(lessonHash(days.get(n)));else toast(`请输入 Day 1 到 Day ${data.days.length}。`);}});
 document.addEventListener('change',async event=>{
   const el=event.target;
-  if(el.id==='review-week'){reviewWeek=Number(el.value);revealed.clear();renderRoute();}
-  else if(el.id==='review-month'){reviewMonth=Number(el.value);revealed.clear();renderRoute();}
+  if(el.id==='review-week')selectReview('week',Number(el.value));
+  else if(el.id==='review-month')selectReview('month',Number(el.value));
   else if(el.id==='hide-english'){hideEnglish=el.checked;revealed.clear();renderRoute();}
   else if(el.id==='set-accent')setAccent(el.value);
   else if(el.matches('[data-rate-slider]') && data && (LOCAL_MODE || account))setPlaybackRate(el.value);
