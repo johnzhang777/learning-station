@@ -8,6 +8,9 @@ export function promptText(e){
   if(/的过去式|（过去式读/.test(e.meaning))text+='（过去式）';
   else if(e.meaning.includes('过去式'))text+='（原形）';
   if(e.word==='gift'||e.word==='present')text+=e.word==='gift'?'（一个音节）':'（两个音节）';
+  if(e.word==='rest'&&text==='休息')text+='（四个字母）';
+  if(e.word==='break'&&text==='休息')text+='（五个字母）';
+  if(e.word==='smart'||e.word==='clever')text+=e.word==='smart'?'（一个音节）':'（两个音节）';
   return text;
 }
 export const normalize=value=>(value??'').normalize('NFKC').trim().replace(/[’‘ʼ]/g,"'").replace(/[‐‑–—−]/g,'-').replace(/\s+/g,' ').toLowerCase();

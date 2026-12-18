@@ -1,4 +1,5 @@
 import {Voice} from './voice.js';
+import {shuffleReview} from './review.js';
 import {compareRound,phonemeRound} from './speech-round.js';
 import {gradeDay,notebook,promptText,PASS} from './grading.js';
 
@@ -24,8 +25,8 @@ const date=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
 const tab=(label,active,attr)=>'<button type="button" '+attr+' aria-pressed="'+active+'">'+label+'</button>';
 
 export class Drills {
-  constructor({root,course,day,mode,notebookView,href,clips,sync,accent,rate,toast,label,local}){
-    Object.assign(this,{root,course,day,href,clips,sync,accent,rate,toast,label,local});
+  constructor({root,course,day,reviewGroup,mode,notebookView,href,clips,sync,accent,rate,toast,label,local}){
+    Object.assign(this,{root,course,day,reviewGroup,href,clips,sync,accent,rate,toast,label,local});
     this.accent=accent==='uk'?'uk':'us';
     this.mode=mode==='reading'?'reading':'dictation';
     this.entries=new Map(course.entries.map(e=>[e.id,e]));
@@ -36,14 +37,17 @@ export class Drills {
     document.addEventListener('visibilitychange',this.live);
     root.addEventListener('click',event=>this.action(event));
     root.addEventListener('submit',event=>{event.preventDefault();this.next();});
+    root.addEventListener('change',event=>{
+      if(event.target.matches('[data-question]')&&this.view==='quiz'&&!this.busy)this.goto(Number(event.target.value));
+    });
     root.addEventListener('input',event=>{
-      if(event.target.id==='spelling'){
+      if(event.target.id==='spelling'&&this.canWrite(this.index)&&!this.busy){
         this.answers[this.index]=event.target.value;
         this.updateDots();
       }
     });
     if(notebookView)this.showBook();
-    else this.begin(day.entryIds.map(id=>this.entries.get(id)),this.mode,false);
+    else this.begin((reviewGroup||day).entryIds.map(id=>this.entries.get(id)),this.mode,false);
   }
   pause(){
     this.stopAudio();
@@ -61,12 +65,13 @@ export class Drills {
   }
   begin(list,mode,retry){
     if(!list.length)return;
+    this.takes?.fill(null);
+    if(this.reviewGroup&&!retry)list=shuffleReview(list);
     this.mode=mode;this.view='quiz';this.retry=retry;
     this.combined=mode==='dictation'&&!retry;
     this.list=list;
     this.answers=list.map(()=>null);
     this.takes=list.map(()=>null);
-    this.skipped=list.map(()=>false);
     this.method='light';this.failure='';this.rounds=null;
     this.goto(0);this.scroll();
   }
@@ -74,7 +79,7 @@ export class Drills {
   get writing(){return this.mode==='dictation';}
   get oral(){return this.combined||!this.writing;}
   get busy(){return this.view==='marking'||this.voice.phase!=='ready';}
-  canWrite(i){return this.writing&&(!this.oral||this.takes[i]||this.skipped[i]);}
+  canWrite(i){return this.writing&&(!this.oral||!!this.takes[i]);}
   answered(i){
     return this.writing?!!this.answers[i]?.trim():!!this.takes[i];
   }
@@ -110,24 +115,35 @@ export class Drills {
     }
     if(skip&&this.writing)this.answers[this.index]='';
     if(this.index+1<this.list.length)return this.goto(this.index+1);
+    if(this.requireMissing())return;
     this.stopAudio();this.voice.reset();
     this.confirm=true;this.draw();this.scroll();
   }
-  async submit(unmarked=false){
-    if(this.view!=='quiz'||!this.confirm||this.busy)return;
+  requireMissing(){
+    if(!this.combined)return false;
+    // A jump to the final word must not bypass earlier prompts.
+    const missing=this.list.findIndex((_,i)=>!this.takes[i]||this.answers[i]===null);
+    if(missing<0)return false;
+    this.goto(missing);this.toast('请先完成第 '+(missing+1)+' 题。');
+    return true;
+  }
+  async submit(){
+    if(this.view!=='quiz'||!this.confirm||this.busy||this.requireMissing())return;
     this.view='marking';this.stopAudio();this.voice.reset();
     const job=this.job=new AbortController();
     this.message='正在批改，请稍候…';this.draw();
     let scores=this.list.map(()=>null);
     try{
-      if(this.oral&&!unmarked&&this.takes.some(Boolean)){
+      if(this.oral&&this.takes.some(Boolean)){
         if(this.method==='phones'){
           scores=await phonemeRound(this.list,this.takes,job.signal,message=>{
             if(!job.signal.aborted){this.message=message;this.draw();}
           });
         }else{
-          const timer=setTimeout(()=>job.abort(),30000);
-          try{scores=await compareRound(this.list,this.takes,this.clips,this.accent,job.signal);}
+          const timer=setTimeout(()=>job.abort(),30000+this.list.length*1200);
+          try{scores=await compareRound(this.list,this.takes,this.clips,this.accent,job.signal,undefined,n=>{
+            if(!job.signal.aborted){this.message='正在核对朗读 · '+n+' / '+this.list.length;this.draw();}
+          });}
           finally{clearTimeout(timer);}
         }
       }
@@ -138,7 +154,7 @@ export class Drills {
       this.view='quiz';this.draw();return;
     }
     if(this.disposed||job.signal.aborted)return;
-    this.takes.fill(null);this.job=null;
+    this.job=null;
     this.before={...this.sync.fields};
     this.scores=scores;
     const {rounds,changes}=this.grade();
@@ -163,7 +179,7 @@ export class Drills {
     this.draw();this.toast('本次朗读不计分，已保留之前的记录。');
   }
   showBook(){
-    this.stopAudio();this.voice.reset();this.view='book';
+    this.stopAudio();this.voice.reset();this.takes?.fill(null);this.view='book';
     this.corrected=false;this.draw();this.scroll();
   }
   scroll(){
@@ -188,6 +204,9 @@ export class Drills {
       this.draw();return;
     }
     if(cmd==='sample')return this.play(this.entries.get(el.dataset.id));
+    if(cmd==='listen-own'&&this.view==='result'){
+      this.stopAudio();this.voice.play(this.takes[Number(el.dataset.index)]);return;
+    }
     if(cmd==='again')return this.begin(this.list,this.mode,this.retry);
     if(cmd==='discard')return this.discard(Number(el.dataset.index));
     if(cmd==='missed'){
@@ -209,17 +228,15 @@ export class Drills {
       case 'prev':this.goto(i-1);break;
       case 'jump':this.goto(Number(el.dataset.index));break;
       case 'submit':this.submit();break;
-      case 'unmarked':this.submit(true);break;
       case 'check':{
         const missing=this.list.findIndex((_,n)=>!this.answered(n)||this.oral&&!this.takes[n]);
         this.goto(Math.max(0,missing));break;
       }
       case 'method':this.method=el.dataset.method;this.draw();break;
-      case 'skip-read':this.skipped[i]=true;this.message='';this.draw();this.focusInput();break;
       case 'mic':
         this.stopAudio();
         this.voice.start(pcm=>{
-          this.takes[i]=pcm;this.skipped[i]=false;this.message='';
+          this.takes[i]=pcm;this.message='';
           this.draw();
           if(this.writing)this.focusInput();
         });
@@ -230,8 +247,9 @@ export class Drills {
   draw(){
     if(this.disposed)return;
     const {view}=this;
-    const title=view==='book'?'错题本':(this.writing&&this.retry?'默写复练':names[this.mode])+(view==='result'?' · 本次成绩':'');
-    const sub=this.label+(view==='book'?'':this.retry?' · 复练':' · Day '+this.day.id+' · '+this.day.date);
+    const name=this.retry?(this.writing?'默写复练':'朗读复练'):this.reviewGroup?.title||names[this.mode];
+    const title=view==='book'?'错题本':name+(view==='result'?' · 本次成绩':'');
+    const sub=this.label+(view==='book'?'':this.retry?' · 复练':this.reviewGroup?' · '+this.reviewGroup.period:' · Day '+this.day.id+' · '+this.day.date);
     const marking='<section class="panel drill-card"><span class="spinner"></span><p class="voice-status" role="status">'+esc(this.message)+'</p><div class="drill-actions">'+btn('cancel','返回检查')+'</div></section>';
     this.root.innerHTML='<section class="drills"><div class="drill-title"><div><h1 tabindex="-1">'+title+'</h1><p>'+sub+'</p></div>'+
       (view==='quiz'&&!this.confirm?'<span class="pill">第 '+(this.index+1)+' / '+this.list.length+' 题</span>':'')+'</div>'+
@@ -241,8 +259,12 @@ export class Drills {
   quiz(){
     const {list,index,answers}=this;
     const busy=this.busy?'disabled':'',write=this.canWrite(index);
-    const steps='<nav class="question-dots" aria-label="选择题号">'+list.map((_,i)=>
-      '<button type="button" data-index="'+i+'" data-drill="jump" aria-label="第 '+(i+1)+' 题" '+busy+(index===i?' aria-current="step"':'')+'>'+(i+1)+'</button>').join('')+'</nav>';
+    const start=list.length>10?Math.min(Math.max(0,index-2),list.length-5):0;
+    const steps='<nav class="question-dots" aria-label="选择题号">'+list.slice(start,start+(list.length>10?5:10)).map((_,n)=>{
+      const i=start+n;
+      return '<button type="button" data-index="'+i+'" data-drill="jump" aria-label="第 '+(i+1)+' 题" '+busy+(index===i?' aria-current="step"':'')+'>'+(i+1)+'</button>';
+    }).join('')+(list.length>10?'<select aria-label="跳到题号" data-question '+busy+'>'+list.map((_,i)=>
+      '<option value="'+i+'" '+(i===index?'selected':'')+'>第 '+(i+1)+' 题'+(this.takes[i]?' · 已读':'')+(answers[i]?.trim()?' · 已写':'')+'</option>').join('')+'</select>':'')+'</nav>';
     if(this.confirm)return this.review(steps);
     const field='<form autocomplete="off"><label for="spelling">'+(this.combined?'第 2 步 · 默写英文':'默写英文')+'</label><input id="spelling" type="text" lang="en" dir="ltr" placeholder="在这里输入" maxlength="40" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" enterkeyhint="next" '+busy+' value="'+esc(answers[index])+'"></form>';
     const hint=this.combined?'看中文，先读出英文，再默写':this.oral?'看中文，读出英文':'看中文，默写英文';
@@ -250,22 +272,21 @@ export class Drills {
     const demo=!this.writing&&!this.busy?'<div class="drill-actions">'+btn('sample',speaker+'听'+this.accentLabel+'示范','ghost','data-id="'+list[index].id+'"')+'</div>':'';
     return '<section class="panel drill-card">'+steps+'<div class="prompt"><small>'+hint+'</small><h2>'+esc(promptText(list[index]))+'</h2></div>'+
       (this.oral?this.recorder():'')+demo+(write?field:'')+
-      '<div class="drill-bottom">'+btn('prev','上一题','secondary',busy+(index===0?' disabled':''))+
-      (this.combined&&!write?btn('skip-read','跳过朗读，去默写','ghost',busy):
+      (this.combined&&!write&&index===0?'':'<div class="drill-bottom">'+btn('prev','上一题','secondary',busy+(index===0?' disabled':''))+
+      (this.combined&&!write?'':
         ((this.writing||!this.takes[index])?btn('skip',this.writing?'不会写':'跳过','ghost',busy):'')+
-        btn('next',next,'primary',busy+(!this.writing&&!this.takes[index]?' disabled':'')))+'</div></section>'+
-      '<p class="drill-hint">全部交卷后统一评分。'+(this.oral?'录音仅临时保留在本机，批改后或离开练习即清除。':'按回车进入下一题。')+'</p>';
+        btn('next',next,'primary',busy+(!this.writing&&!this.takes[index]?' disabled':'')))+'</div>')+'</section>'+
+      '<p class="drill-hint">交卷后统一评分。'+(this.oral?'录音可在成绩页回听，离开后清除。':'按回车进入下一题。')+'</p>';
   }
   recorder(){
     const {voice,index}=this,recorded=!!this.takes[index];
     const status='<p class="voice-status" role="status">'+esc(this.message)+'</p>';
-    if(!voice.supported)return '<p class="drill-hint">当前设备无法录音，请用新版浏览器通过 HTTPS 打开，或先跳过朗读。</p>';
+    if(!voice.supported)return '<p class="drill-hint">当前设备无法录音。请用新版浏览器通过 HTTPS 打开，允许麦克风后再试。</p>';
     if(this.busy)return '<div class="drill-actions">'+(voice.phase==='recording'?btn('finish',mic+'读完了','primary listening'):'<span class="spinner"></span>')+
       btn('cancel','取消')+'</div>'+status;
     return (recorded?'<p class="voice-status" role="status">已录好'+(this.combined?'，请默写':'')+'</p>':'')+
       '<div class="drill-actions">'+btn('mic',mic+(recorded?'重读':this.combined?'第 1 步 · 开始朗读':'开始朗读'),recorded?'secondary':'primary')+
-      (recorded?btn('replay',speaker+'听自己读'):'')+'</div>'+status+
-      (this.skipped[index]?'<p class="drill-hint">这题已跳过朗读，交卷前可以补读。</p>':'');
+      (recorded?btn('replay',speaker+'听自己读'):'')+'</div>'+status;
   }
   review(steps){
     const n=this.list.length,spoken=this.takes.filter(Boolean).length,written=this.answers.filter(s=>s?.trim()).length;
@@ -279,8 +300,7 @@ export class Drills {
         '<p class="drill-hint">'+(this.method==='phones'?'首次下载约 82 MB，之后优先用本机缓存。对照英美音标，建议用 Wi-Fi。':
         '比较录音和'+this.accentLabel+'示范的相似度，只用本组单词音频，无需下载模型。')+'</p></div>':'')+
       (this.failure?'<p class="retry" role="alert">'+esc(this.failure)+'</p>':'')+
-      '<div class="drill-actions">'+btn('check','回去检查')+btn('submit','确认交卷','primary')+'</div>'+
-      (this.failure&&this.writing?btn('unmarked','本次只批改默写','ghost'):'')+'</section>';
+      '<div class="drill-actions">'+btn('check','回去检查')+btn('submit','确认交卷','primary')+'</div></section>';
   }
   result(){
     const {rounds,list}=this;
@@ -295,12 +315,17 @@ export class Drills {
     const summary='<section class="panel drill-report"><div class="day-scores">'+Object.entries(rounds).reverse().map(score).join('')+'</div>'+
       (rounds.reading?'<p class="score-note">'+(this.method==='light'?'朗读按示范音频相似度估算':'朗读按音素匹配度估算')+'，'+PASS+' 分起通过。未听清不计分，误判可在下方取消。</p>':'')+
       '<div class="drill-actions">'+actions+btn('again','再来一轮',actions?'secondary':'primary')+toBook+'</div></section>';
-    return summary+'<div class="drill-list">'+list.map((e,i)=>{
+    return summary+(this.takes.some(Boolean)?'<p class="drill-hint">录音仅在本机回放。离开本页或开始下一轮后，录音会清除。</p>':'')+
+      '<div class="drill-list result-rows">'+list.map((e,i)=>{
       const s=rounds.reading?.rows[i],d=rounds.dictation?.rows[i];
       const spoken=s?'<div class="'+(s.ok===false?'retry':'')+'">朗读 · '+(s.score===null?'未评分':s.score+' 分')+
         (s.ok===false?btn('discard','识别有误，不计分','ghost','data-index="'+i+'"'):'')+'</div>':'';
-      const written=d?'<div class="'+(d.ok?'':'retry')+'">默写 · '+(d.ok?'正确':'你写的是 '+esc(d.answer?.trim()||'（空白）'))+'</div>':'';
-      return '<article><span class="row-no">'+(i+1)+'</span>'+this.word(e)+'<div class="row-grade">'+spoken+written+'</div>'+this.sample(e)+'</article>';
+      const written=d?'<div class="'+(d.ok?'':'retry')+'">我的默写 · <bdi class="my-answer" lang="en">'+
+        (d.answer?.trim()?esc(d.answer):'（空白）')+'</bdi> · '+(d.ok?'正确':'需订正')+'</div>':'';
+      const own=this.takes[i]?btn('listen-own',mic+'我的录音','secondary','data-index="'+i+'" aria-label="回听第 '+(i+1)+' 题我的录音"'):'';
+      const demo=btn('sample',speaker+this.accentLabel+'示范','secondary','data-id="'+e.id+'" aria-label="听 '+esc(e.word)+' 的'+this.accentLabel+'示范"');
+      return '<article><span class="row-no">'+(i+1)+'</span>'+this.word(e)+'<div class="row-grade">'+written+spoken+'</div>'+
+        '<div class="result-audio">'+own+demo+'</div></article>';
     }).join('')+'</div>'+this.syncNote();
   }
   syncNote(){return '<p class="drill-hint" id="drill-sync" role="status">'+esc(this.local?'本机学习模式 · 练习记录仅保存在此设备。':this.sync.message)+'</p>';}

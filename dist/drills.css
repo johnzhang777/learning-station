@@ -17,7 +17,9 @@
 .drill-card{padding:26px clamp(20px,6vw,68px);text-align:center}
 .question-dots,.drill-actions{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px}
 .question-dots{gap:7px;margin-bottom:20px}
-.question-dots button{width:36px;height:36px;border:1px solid var(--line);border-radius:50%;font:600 15px system-ui;background:#faf9f3}
+.question-dots select{width:92px;max-width:100%;height:36px;font-size:13px;padding:0 4px;color:var(--green);background:var(--paper);border:1px solid var(--line);border-radius:10px}
+.question-dots button{width:36px;height:36px;border:1px solid var(--line);border-radius:50%;font:600 15px system-ui;background:#faf9f3;padding:0}
+.question-dots:has(select) button{font-size:13px}
 .question-dots .done{color:var(--green);background:var(--mint);border-color:#c0d4c6}
 .question-dots [aria-current]{background:var(--green);color:white;border-color:var(--green);box-shadow:0 0 0 3px #dfefe6}
 .prompt{padding:16px 0 12px}
@@ -69,7 +71,30 @@
 .drill-empty>svg{display:block;margin:0 auto 15px;padding:11px;width:56px;height:56px}
 .drill-empty .btn{margin-top:22px}
 .drill-loading{padding:30px;text-align:center;color:var(--green)}
+.review-start{margin-bottom:20px;background:#edf4e9;padding:22px}
+.review-start .review-controls{margin-bottom:12px}
+.review-start select{flex:1;min-width:0}
+.review-start p,.review-preview summary{color:#496456;font-size:14px;line-height:1.7}
+.review-preview summary{cursor:pointer;padding:12px 0 18px;font-weight:650}
+.result-rows .row-grade{width:34%;line-height:1.7}
+.my-answer{white-space:pre-wrap;font-weight:650}
+.result-audio{display:flex;flex-direction:column;gap:8px}
+.result-audio .btn svg{width:17px;height:17px}
+.result-audio .btn{color:var(--green);font-size:13px}
+.result-audio .btn:first-child{background:var(--mint)}
 @media(max-width:750px){
+ .review-start{padding:16px}
+ .review-start select,.review-start .btn{flex-basis:100%;width:100%}
+ .review-start p{font-size:13px}
+ .question-dots:has(select){gap:5px}
+ .question-dots select{width:94px;font-size:12px}
+ .question-dots:has(select) button{font-size:12px}
+ .drill-list.result-rows article{grid-template-columns:minmax(0,1fr)}
+ .result-rows .row-grade{width:100%;max-width:100%}
+ .result-audio{flex-direction:row;flex-wrap:wrap}
+ .result-audio .btn{flex:1;min-width:108px;padding:9px 8px}
+ .drill-list.result-rows .row-no{display:block;grid-column:1;grid-row:1;justify-self:end;align-self:start}
+ .result-rows .drill-word{grid-row:1;padding-right:28px}
  .drill-links a{padding:12px 4px;flex-direction:column;text-align:center;gap:7px;border-radius:14px}
  .drill-links>div{gap:7px}
  .drill-links a>span{width:36px;height:36px;border-radius:12px}

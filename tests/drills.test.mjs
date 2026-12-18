@@ -9,6 +9,7 @@ import {features,trimVoice,hearWord} from '../dist/phones.js';
 import {ProgressSync} from '../dist/progress-sync.js';
 import {Voice} from '../dist/voice.js';
 import {Drills} from '../dist/drills.js';
+import {reviewSet,shuffleReview} from '../dist/review.js';
 import {gradeDay} from '../dist/grading.js';
 import {compareRound} from '../dist/speech-round.js';
 import {fingerprint,similarity} from '../dist/similarity.js';
@@ -179,26 +180,78 @@ test('every daily reference is a pre-existing standalone US word MP3, not an exa
   }
 });
 
-test('combined quiz hides spelling until recorded or explicitly skipped and never grades on navigation',t=>{
+test('combined quiz requires a recording for each spelling and never grades on navigation',t=>{
   const prev=Object.getOwnPropertyDescriptor(globalThis,'window');
   Object.defineProperty(globalThis,'window',{value:{WebAssembly,Worker:class {}},configurable:true});
   t.after(()=>prev?Object.defineProperty(globalThis,'window',prev):delete globalThis.window);
   const ui=Object.assign(Object.create(Drills.prototype),{
     mode:'dictation',combined:true,view:'quiz',list:words.slice(0,2),index:0,answers:[null,null],
-    takes:[null,null],skipped:[false,false],voice:{supported:true,phase:'ready',reset(){}},
+    takes:[null,null],voice:{supported:true,phase:'ready',reset(){}},
     stopAudio(){},draw(){},scroll(){},sync:{changeMany(){assert.fail('premature grading');}}
   });
   assert.match(ui.quiz(),/打扫/);
-  assert.doesNotMatch(ui.quiz(),/id="spelling"|clean|听示范|data-drill="sample"|\d+ 分/);
+  assert.doesNotMatch(ui.quiz(),/id="spelling"|clean|听示范|data-drill="sample"|跳过|不会写|\d+ 分/);
   ui.takes[0]=new Float32Array(20);
   assert.match(ui.quiz(),/id="spelling"/);
   assert.doesNotMatch(ui.quiz(),/\d+ 分|读得|正确|错误/);
-  ui.index=1;ui.skipped[1]=true;ui.answers=['clean','rom'];
+  ui.index=1;ui.answers=['clean','rom'];
+  assert.doesNotMatch(ui.quiz(),/跳过|id="spelling"/);
+  ui.next();assert.ok(!ui.confirm);
+  ui.takes[1]=new Float32Array(20);
   assert.match(ui.quiz(),/id="spelling"/);
   ui.next();assert.equal(ui.confirm,true);assert.equal(ui.view,'quiz');
   assert.match(ui.quiz(),/确认交卷/);assert.doesNotMatch(ui.quiz(),/room|clean|\d+ 分/);
   ui.mode='reading';ui.combined=false;ui.confirm=false;ui.index=0;ui.accent='us';
   assert.match(ui.quiz(),/听美式示范/);assert.doesNotMatch(ui.quiz(),/\d+ 分|正确|错误|id="spelling"/);
+});
+
+test('jumping to the last question cannot submit earlier missing recordings or unvisited words',async()=>{
+  let jump;
+  const ui=Object.assign(Object.create(Drills.prototype),{
+    mode:'dictation',combined:true,view:'quiz',list:words.slice(0,3),index:2,answers:['clean','room','broom'],
+    takes:[null,{},{}],voice:{phase:'ready'},toast(){},goto(i){jump=i;}
+  });
+  ui.next();assert.equal(jump,0);assert.ok(!ui.confirm);
+  ui.confirm=true;ui.takes[0]={};ui.answers[1]=null;
+  await ui.submit();assert.equal(jump,1);assert.equal(ui.view,'quiz');
+});
+
+test('every Saturday, partial week and month uses all unique review IDs in shuffled order',()=>{
+  for(const course of courses){
+    const map=new Map(course.entries.map(e=>[e.id,e]));
+    for(const [type,items] of [['week',course.weeks],['month',course.monthlyReviews]]){
+      for(const [index,item] of items.entries()){
+        const group=reviewSet(course,type,type==='week'?item.number:index);
+        const sat=course.days.find(d=>d.kind==='review'&&d.week===item.number);
+        const ids=type==='week'?sat?.entryIds||item.reviewIds:item.entryIds;
+        const baseline=[...ids];
+        assert.deepEqual(group.entryIds,baseline);
+        assert.equal(new Set(group.entryIds.map(id=>promptText(map.get(id)))).size,ids.length,group.period);
+        for(const random of [()=>0,()=>.999999,Math.random]){
+          const output=shuffleReview(group.entryIds,random);
+          assert.notDeepEqual(output,baseline);
+          assert.deepEqual([...output].sort(),[...baseline].sort());
+          assert.deepEqual(group.entryIds,baseline);
+        }
+      }
+    }
+    assert.equal(reviewSet(course,'month',999),null);
+    assert.equal(reviewSet(course,'week',0),null);
+  }
+});
+
+test('result shows raw spelling including correct entries, and maps each recording and demo to its own row',()=>{
+  const list=[words[1],words[0]],answers=['ROOM','cle<an'];
+  const {rounds}=gradeDay(list,answers,[94,50],{});
+  const ui=Object.assign(Object.create(Drills.prototype),{list,rounds,mode:'dictation',combined:true,
+    takes:[new Float32Array([.1]),new Float32Array([.2])],local:true,href:s=>s,accent:'us',view:'result'});
+  const markup=ui.result();
+  assert.match(markup,/ROOM/);assert.match(markup,/cle&lt;an/);assert.doesNotMatch(markup,/cle<an/);
+  assert.match(markup,/listen-own"[^>]*data-index="0".*data-id="w002".*listen-own"[^>]*data-index="1".*data-id="w001"/);
+  let played;
+  ui.voice={phase:'ready',play(pcm){played=pcm;}};ui.stopAudio=()=>{};
+  ui.action({target:{closest(){return {dataset:{drill:'listen-own',index:'1'}};}}});
+  assert.equal(played,ui.takes[1]);
 });
 
 test('a day produces two scores together, skips unrecorded speech and saves one atomic set of fields',()=>{
@@ -239,4 +292,22 @@ test('default local comparison only reads word MP3s, rejects silence and fails s
   assert.deepEqual(paths,['a.mp3','b.mp3']);assert.equal(scores[0],100);assert.ok(scores[1]<80);
   assert.equal(similarity(fingerprint(new Float32Array(16000)),fingerprint(clean)),null);
   await assert.rejects(compareRound(words.slice(0,1),[clean],{},'us',signal),/reference/);
+});
+
+test('large review grading limits concurrent MP3 decodes and maintains row alignment across batches',async()=>{
+  const list=shuffleReview(words.slice(0,17)),clips={};
+  let running=0,peak=0;
+  const completed=[];
+  const pcm=list.map((e,k)=>{
+    clips[e.id]={us:{word:{src:e.id}}};
+    return Float32Array.from({length:4600},(_,i)=>.3*Math.sin(i*(.1+k*.04)));
+  });
+  const scores=await compareRound(list,pcm,clips,'us',new AbortController().signal,async id=>{
+    running++;peak=Math.max(peak,running);
+    const k=list.findIndex(e=>e.id===id);
+    await new Promise(resolve=>setTimeout(resolve,5-k%5));
+    running--;return pcm[k];
+  },n=>completed.push(n));
+  assert.equal(peak,5);assert.deepEqual(completed,[5,10,15,17]);
+  assert.deepEqual(scores,list.map(()=>100));
 });
