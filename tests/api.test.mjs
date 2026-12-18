@@ -42,6 +42,10 @@ test('drills require login and CSRF, reject audio fields, merge spelling and spe
   const {fields}=await (await call()).json();
   assert.equal(fields['d:w002'].value.score,100);
   assert.equal(fields['s:w002'].value.score,50);
+  assert.equal((await call(post(actorB,2,'s:w002',null))).status,200);
+  const cleared=(await (await call()).json()).fields;
+  assert.equal(cleared['s:w002'].value,null);
+  assert.equal(cleared['d:w002'].value.score,100);
   assert.deepEqual((await (await call(null,auth,'/api/progress')).json()).fields,{});
 });
 

@@ -22,6 +22,8 @@ export const MAX_DRILL_FIELDS = 2*(MAX_PROGRESS_FIELDS-Object.keys(COURSE_LIMITS
 export const READING_PASS=80;
 export const isDrillField = name => typeof name==='string' && /^[ds]:/.test(name) && validWordId(name.slice(2));
 export function validDrill(name,v){
+  // A versioned removal allows a mistaken first reading score to be undone.
+  if(v===null)return isDrillField(name)&&name.startsWith('s:');
   if(!isDrillField(name)||!v||typeof v!=='object'||Array.isArray(v))return false;
   const spell=name.startsWith('d:');
   return Object.keys(v).every(k=>['score','misses','lastMiss','spelling'].includes(k)) &&

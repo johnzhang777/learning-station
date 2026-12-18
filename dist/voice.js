@@ -1,63 +1,24 @@
-// The model lives in a dedicated worker. Only the current take is kept for playback.
+// Microphone capture only. No network or scoring while the learner answers.
+import {trimVoice} from './phones.js';
 const stopStream=stream=>stream?.getTracks().forEach(track=>track.stop());
-
-async function contextClip(id,signal){
-  const response=await fetch('audio/clips/'+id+'-us-word.mp3',{signal});
-  if(!response.ok)throw Error('context');
-  const decoder=new OfflineAudioContext(1,1,16000);
-  const audio=await decoder.decodeAudioData(await response.arrayBuffer());
-  return audio.getChannelData(0).slice();
-}
 
 export class Voice {
   constructor(update){
     this.update=update;
-    this.phase='idle';
+    this.phase='ready';
     this.supported=!!(window.isSecureContext&&navigator.mediaDevices?.getUserMedia&&
-      window.WebAssembly&&window.Worker&&window.AudioContext&&window.AudioWorkletNode&&window.OfflineAudioContext);
+      window.AudioContext&&window.AudioWorkletNode&&window.OfflineAudioContext);
     this.version=0;
   }
   set(phase,message){
     this.phase=phase;
     this.update(message);
   }
-  async prepare(){
-    if(this.phase!=='idle')return;
-    this.set('loading','正在准备本机评分…');
-    const abort=this.abort=new AbortController();
-    this.loadTimer=setTimeout(()=>this.failModel(),180000);
-    try{
-      const [before,after]=await Promise.all(['w097','w137'].map(id=>contextClip(id,abort.signal)));
-      if(abort.signal.aborted)return;
-      const worker=this.worker=new Worker(new URL('./speech-worker.js',import.meta.url),{type:'module'});
-      worker.onerror=()=>this.failModel();
-      worker.onmessage=({data})=>{
-        if(this.worker!==worker)return;
-        if(data.failed)return this.failModel();
-        if(data.ready){
-          clearTimeout(this.loadTimer);
-          this.set('ready','准备好了，点麦克风开始读。');
-        }else if(data.progress!==undefined){
-          this.update(data.progress===82?'正在启动评分…':'正在准备评分 · '+data.progress+' / 82 MB');
-        }else if(this.phase==='scoring'){
-          clearTimeout(this.scoreTimer);
-          this.phase='ready';
-          this.onScore(data.score);
-        }
-      };
-      worker.postMessage({before,after},[before.buffer,after.buffer]);
-    }catch{if(!abort.signal.aborted)this.failModel();}
-  }
-  failModel(){
-    this.destroy();
-    this.set('idle','评分加载失败，请联网重试或换用新版浏览器。可以先听示范，未评分不记错。');
-  }
-  async start(onScore,{word,ipaUK,ipaUS}={}){
+  async start(onTake){
     if(this.phase!=='ready')return;
     this.reset();
     const version=this.version;
-    this.onScore=onScore;
-    this.target={word,ipaUK,ipaUS};
+    this.onTake=onTake;
     this.set('request','等待麦克风授权…');
     try{
       // Capture at the device rate. Some browsers reject a mic attached to a 16 kHz context.
@@ -103,7 +64,7 @@ export class Voice {
     if(this.phase!=='recording')return;
     const version=this.version;
     this.release();
-    this.set('scoring','正在对照英美读音…');
+    this.set('processing','正在整理录音…');
     try{
       const raw=new Float32Array(this.parts.reduce((n,x)=>n+x.length,0));
       let offset=0;
@@ -119,18 +80,25 @@ export class Voice {
         pcm=(await offline.startRendering()).getChannelData(0).slice();
       }
       if(version!==this.version)return;
-      this.take=pcm.length?pcm.slice():null;
-      this.scoreTimer=setTimeout(()=>this.failModel(),20000);
-      this.worker.postMessage({pcm,target:this.target},[pcm.buffer]);
-    }catch{if(version===this.version)this.failModel();}
+      this.phase='ready';
+      if(!trimVoice(pcm)){
+        this.set('ready','没听清，请靠近麦克风再读一次。');
+        return;
+      }
+      this.onTake(pcm);
+    }catch{
+      if(version===this.version)this.set('ready','录音处理失败，请再读一次。');
+    }
   }
   stopReplay(){this.replay?.stop();this.replay=null;}
-  play(){
-    if(!this.take||!this.ctx)return;
+  play(take){
+    if(!take)return;
     this.stopReplay();
+    this.ctx??=new AudioContext();
+    this.ctx.resume().catch(()=>{});
     const src=this.replay=this.ctx.createBufferSource();
-    src.buffer=this.ctx.createBuffer(1,this.take.length,16000);
-    src.buffer.copyToChannel(this.take,0);
+    src.buffer=this.ctx.createBuffer(1,take.length,16000);
+    src.buffer.copyToChannel(take,0);
     src.connect(this.ctx.destination);src.start();
   }
   reset(){
@@ -138,14 +106,8 @@ export class Voice {
     this.release();
     this.stopReplay();
     this.ctx?.close().catch(()=>{});this.ctx=null;
-    this.parts=[];this.take=null;
-    if(this.phase==='recording'||this.phase==='request')this.phase='ready';
+    this.parts=[];this.take=null;this.onTake=null;
+    this.phase='ready';
   }
-  destroy(){
-    this.reset();
-    clearTimeout(this.loadTimer);clearTimeout(this.scoreTimer);
-    this.abort?.abort();
-    this.worker?.terminate();this.worker=null;
-    this.phase='idle';
-  }
+  destroy(){this.reset();this.phase='idle';}
 }
