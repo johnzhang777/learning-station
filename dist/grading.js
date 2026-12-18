@@ -86,3 +86,14 @@ export function notebook(entries,fields,mode,corrected=false){
     .filter(({record})=>record?.misses&&passed(mode,record.score)===corrected)
     .sort((a,b)=>b.record.lastMiss-a.record.lastMiss||a.entry.id.localeCompare(b.entry.id));
 }
+
+// The two skills share a single submission but never overwrite each other.
+export function gradeDay(list,spellings,scores,fields,now=Date.now()){
+  const changes={},rounds={};
+  if(spellings)rounds.dictation=gradeRound('dictation',list,spellings);
+  if(scores)rounds.reading=gradeRound('reading',list,scores);
+  for(const [mode,round] of Object.entries(rounds)){
+    Object.assign(changes,recordRound(mode,round,fields,now));
+  }
+  return {rounds,changes};
+}

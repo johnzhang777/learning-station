@@ -40,11 +40,22 @@
 .drill-hint,.voice-status{display:block;color:#546a60;font-size:13px;text-align:center;margin:15px auto 0;max-width:540px;line-height:1.8}
 .voice-status{font-size:15px;color:var(--green);font-weight:600}
 .voice-status:empty{display:none}
-.take-score{color:var(--green);font-size:21px}
+.review-counts,.day-scores{display:flex;align-items:center;justify-content:center;gap:18px;margin:18px 0;color:var(--green);font-weight:650}
+.grading-method{margin:20px 0;padding:18px 0;border-block:1px solid var(--line)}
+.grading-method .drill-hint{margin-top:8px}
+.day-scores{margin:0;gap:0;align-items:stretch;text-align:center}
+.day-scores section{flex:1}
+.day-scores h3{font-size:16px}
+.day-scores section+section{border-left:1px solid #c8d9c8}
+.day-scores strong{display:block;font-size:clamp(24px,6vw,36px);margin-top:6px}
+.drill-report .score-note{font-size:13px;line-height:1.7;margin-top:18px;text-align:center}
+.drill-report .day-scores p{font-weight:400;font-size:13px}
+.row-grade>div{line-height:1.8}
+.drill-list .row-grade .btn.ghost{display:block;font-size:12px;text-decoration:underline;padding:3px 0;min-height:32px}
 .drills .retry{color:#a23e24}
 .drill-report{background:#edf4e9;border-color:#d6e5d4}
 .score-line strong{font-size:38px;color:var(--green);font-weight:750}
-.drill-report .drill-actions{justify-content:flex-start;margin:20px auto 0}
+.drill-report .drill-actions{margin:20px auto 0}
 .drill-list{display:grid;gap:10px;margin:18px 0 0}
 .drill-list article{display:flex;align-items:center;gap:14px;padding:14px 18px;background:var(--paper);border:1px solid var(--line);border-radius:16px}
 .row-no{font-size:13px;color:#68776e}

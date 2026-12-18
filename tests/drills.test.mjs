@@ -8,6 +8,10 @@ import {spellingScore,readingScore,gradeRound,recordRound,notebook,promptText} f
 import {features,trimVoice,hearWord} from '../dist/phones.js';
 import {ProgressSync} from '../dist/progress-sync.js';
 import {Voice} from '../dist/voice.js';
+import {Drills} from '../dist/drills.js';
+import {gradeDay} from '../dist/grading.js';
+import {compareRound} from '../dist/speech-round.js';
+import {fingerprint,similarity} from '../dist/similarity.js';
 import {validateFields} from '../server/learning-api.js';
 
 const read=path=>readFile(new URL('../dist/'+path,import.meta.url));
@@ -160,4 +164,79 @@ test('cancelled permission request closes late mic stream and does not score',as
   const pending=v.start(()=>assert.fail('should not score'));
   v.destroy();grant({getTracks:()=>[{stop(){stopped++;}}]});
   await pending;assert.equal(stopped,1);assert.equal(v.phase,'idle');assert.equal(v.take,null);
+});
+
+test('every daily reference is a pre-existing standalone US word MP3, not an example segment',async()=>{
+  for(const [index,info] of COURSE_INFO.entries()){
+    const clips=JSON.parse(await read(info.audio)).entries;
+    for(const e of courses[index].entries){
+      const us=clips[e.id].us;
+      assert.match(us.word.src,/-us-word\.mp3$/);
+      assert.equal(us.word.start,0);
+      assert.notEqual(us.word.src,us.ex1.src);
+      assert.notEqual(us.word.src,us.ex2.src);
+    }
+  }
+});
+
+test('combined quiz hides spelling until recorded or explicitly skipped and never grades on navigation',t=>{
+  const prev=Object.getOwnPropertyDescriptor(globalThis,'window');
+  Object.defineProperty(globalThis,'window',{value:{WebAssembly,Worker:class {}},configurable:true});
+  t.after(()=>prev?Object.defineProperty(globalThis,'window',prev):delete globalThis.window);
+  const ui=Object.assign(Object.create(Drills.prototype),{
+    mode:'dictation',combined:true,view:'quiz',list:words.slice(0,2),index:0,answers:[null,null],
+    takes:[null,null],skipped:[false,false],voice:{supported:true,phase:'ready',reset(){}},
+    stopAudio(){},draw(){},scroll(){},sync:{changeMany(){assert.fail('premature grading');}}
+  });
+  assert.match(ui.quiz(),/打扫/);
+  assert.doesNotMatch(ui.quiz(),/id="spelling"|clean|听示范|data-drill="sample"|\d+ 分/);
+  ui.takes[0]=new Float32Array(20);
+  assert.match(ui.quiz(),/id="spelling"/);
+  assert.doesNotMatch(ui.quiz(),/\d+ 分|读得|正确|错误/);
+  ui.index=1;ui.skipped[1]=true;ui.answers=['clean','rom'];
+  assert.match(ui.quiz(),/id="spelling"/);
+  ui.next();assert.equal(ui.confirm,true);assert.equal(ui.view,'quiz');
+  assert.match(ui.quiz(),/确认交卷/);assert.doesNotMatch(ui.quiz(),/room|clean|\d+ 分/);
+  ui.mode='reading';ui.combined=false;ui.confirm=false;ui.index=0;ui.accent='us';
+  assert.match(ui.quiz(),/听美式示范/);assert.doesNotMatch(ui.quiz(),/\d+ 分|正确|错误|id="spelling"/);
+});
+
+test('a day produces two scores together, skips unrecorded speech and saves one atomic set of fields',()=>{
+  const {rounds,changes}=gradeDay(words.slice(0,3),['clean','rom','broom'],[96,60,null],{},12345);
+  assert.equal(rounds.reading.score,78);assert.equal(rounds.dictation.score,67);
+  assert.equal(changes['d:w002'].lastMiss,12345);assert.equal(changes['s:w002'].lastMiss,12345);
+  assert.equal(changes['s:w003'],undefined);
+  assert.equal(changes['d:w002'].spelling,'rom');
+  assert.deepEqual(validateFields(fieldsOf(changes),true),fieldsOf(changes));
+  assert.equal(gradeDay(words.slice(0,1),null,[null],{}).rounds.dictation,undefined);
+  assert.equal(gradeDay(words.slice(0,1),['clean'],null,{}).rounds.reading,undefined);
+});
+
+test('discarding a mistaken reading restores the prior record and never changes the dictation',()=>{
+  const list=words.slice(0,2),before=fieldsOf({'s:w001':{score:91,misses:1,lastMiss:10}});
+  const {rounds,changes}=gradeDay(list,['clean','rom'],[72,50],before,50);
+  const fields=fieldsOf(changes);
+  const sync={fields,changeMany(values){Object.assign(fields,fieldsOf(values));}};
+  const ui=Object.assign(Object.create(Drills.prototype),{
+    sync,list,view:'result',mode:'dictation',combined:true,rounds,before,saved:{...fields},
+    answers:['clean','rom'],scores:[72,50],draw(){},toast(){}
+  });
+  ui.discard(0);assert.deepEqual(fields['s:w001'],before['s:w001']);
+  assert.equal(ui.rounds.reading.score,50);ui.discard(1);assert.equal(ui.rounds.reading.score,null);
+  assert.equal(fields['s:w002'].value,null);assert.equal(fields['d:w002'].value.spelling,'rom');
+  assert.equal(validDrill('d:w002',null),false);assert.deepEqual(validateFields(fields,true),fields);
+  assert.equal(notebook(list,fields,'reading').length,0);
+});
+
+test('default local comparison only reads word MP3s, rejects silence and fails safely on missing clips',async()=>{
+  const make=(a,b)=>Float32Array.from({length:12000},(_,i)=>.2*Math.sin(i*(i<6000?a:b)));
+  const clean=make(.14,.22),room=make(.53,.71);
+  const clips={w001:{us:{word:{src:'a.mp3'}}},w002:{us:{word:{src:'b.mp3'}}}};
+  const paths=[],signal=new AbortController().signal;
+  const scores=await compareRound(words.slice(0,2),[clean,clean],clips,'us',signal,async url=>{
+    paths.push(url);return url==='a.mp3'?clean:room;
+  });
+  assert.deepEqual(paths,['a.mp3','b.mp3']);assert.equal(scores[0],100);assert.ok(scores[1]<80);
+  assert.equal(similarity(fingerprint(new Float32Array(16000)),fingerprint(clean)),null);
+  await assert.rejects(compareRound(words.slice(0,1),[clean],{},'us',signal),/reference/);
 });
