@@ -1,4 +1,5 @@
 import {Voice} from './voice.js';
+import {useSpellingPad,padMarkup,mountPad} from './spelling-pad.js';
 import {shuffleReview} from './review.js';
 import {compareRound,phonemeRound} from './speech-round.js';
 import {gradeDay,notebook,promptText,PASS} from './grading.js';
@@ -29,6 +30,7 @@ export class Drills {
     Object.assign(this,{root,course,day,reviewGroup,href,clips,sync,accent,rate,toast,label,local});
     this.accent=accent==='uk'?'uk':'us';
     this.mode=mode==='reading'?'reading':'dictation';
+    this.touchPad=useSpellingPad();
     this.entries=new Map(course.entries.map(e=>[e.id,e]));
     this.audio=new Audio();
     this.audio.onerror=()=>{if(!this.disposed){this.toast('示范音频暂时无法播放，联网后再试。');}};
@@ -41,10 +43,7 @@ export class Drills {
       if(event.target.matches('[data-question]')&&this.view==='quiz'&&!this.busy)this.goto(Number(event.target.value));
     });
     root.addEventListener('input',event=>{
-      if(event.target.id==='spelling'&&this.canWrite(this.index)&&!this.busy){
-        this.answers[this.index]=event.target.value;
-        this.updateDots();
-      }
+      if(!this.touchPad&&event.target.id==='spelling')this.writeAnswer(event.target.value);
     });
     if(notebookView)this.showBook();
     else this.begin((reviewGroup||day).entryIds.map(id=>this.entries.get(id)),this.mode,false);
@@ -80,6 +79,11 @@ export class Drills {
   get oral(){return this.combined||!this.writing;}
   get busy(){return this.view==='marking'||this.voice.phase!=='ready';}
   canWrite(i){return this.writing&&(!this.oral||!!this.takes[i]);}
+  writeAnswer(text){
+    if(this.view!=='quiz'||this.confirm||this.busy||!this.canWrite(this.index))return;
+    this.answers[this.index]=text;
+    this.updateDots();
+  }
   answered(i){
     return this.writing?!!this.answers[i]?.trim():!!this.takes[i];
   }
@@ -91,7 +95,18 @@ export class Drills {
     if(this.canWrite(i))this.focusInput();
   }
   focusInput(){
-    this.root.querySelector('#spelling')?.focus({preventScroll:true});
+    const field=this.root.querySelector('#spelling');
+    field?.focus({preventScroll:true});
+    if(!field||!this.touchPad)return;
+    requestAnimationFrame(()=>{
+      if(!field.isConnected)return;
+      const card=field.closest('.drill-card');
+      const bottom=document.querySelector('.mobile-nav')?.getBoundingClientRect().top||innerHeight;
+      const end=card.getBoundingClientRect().bottom;
+      const start=card.querySelector('.prompt').getBoundingClientRect().top;
+      if(start<0)window.scrollBy(0,start-6);
+      else if(end>bottom-10)window.scrollBy(0,Math.min(start-6,end-bottom+10));
+    });
   }
   stopAudio(){
     this.playToken=(this.playToken||0)+1;
@@ -254,7 +269,10 @@ export class Drills {
     this.root.innerHTML='<section class="drills"><div class="drill-title"><div><h1 tabindex="-1">'+title+'</h1><p>'+sub+'</p></div>'+
       (view==='quiz'&&!this.confirm?'<span class="pill">第 '+(this.index+1)+' / '+this.list.length+' 题</span>':'')+'</div>'+
       (view==='quiz'?this.quiz():view==='book'?this.book():view==='marking'?marking:this.result())+'</section>';
-    if(view==='quiz')this.updateDots();
+    if(view==='quiz'){
+      this.updateDots();
+      if(this.touchPad)mountPad(this.root,this.answers[this.index],text=>this.writeAnswer(text),()=>this.next());
+    }
   }
   quiz(){
     const {list,index,answers}=this;
@@ -264,19 +282,21 @@ export class Drills {
       const i=start+n;
       return '<button type="button" data-index="'+i+'" data-drill="jump" aria-label="第 '+(i+1)+' 题" '+busy+(index===i?' aria-current="step"':'')+'>'+(i+1)+'</button>';
     }).join('')+(list.length>10?'<select aria-label="跳到题号" data-question '+busy+'>'+list.map((_,i)=>
-      '<option value="'+i+'" '+(i===index?'selected':'')+'>第 '+(i+1)+' 题'+(this.takes[i]?' · 已读':'')+(answers[i]?.trim()?' · 已写':'')+'</option>').join('')+'</select>':'')+'</nav>';
+      '<option value="'+i+'" '+(i===index?'selected':'')+'>第 '+(i+1)+' 题'+(i===index?'':(this.takes[i]?' · 已读':'')+(answers[i]?.trim()?' · 已写':''))+'</option>').join('')+'</select>':'')+'</nav>';
     if(this.confirm)return this.review(steps);
-    const field='<form autocomplete="off"><label for="spelling">'+(this.combined?'第 2 步 · 默写英文':'默写英文')+'</label><input id="spelling" type="text" lang="en" dir="ltr" placeholder="在这里输入" maxlength="40" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" enterkeyhint="next" '+busy+' value="'+esc(answers[index])+'"></form>';
+    const label=this.combined?'第 2 步 · 默写英文':'默写英文';
+    const field=this.touchPad?padMarkup(label,this.busy):
+      '<form autocomplete="off"><label for="spelling">'+label+'</label><input id="spelling" type="text" lang="en" dir="ltr" placeholder="在这里输入" maxlength="40" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off" enterkeyhint="next" '+busy+' value="'+esc(answers[index])+'"></form>';
     const hint=this.combined?'看中文，先读出英文，再默写':this.oral?'看中文，读出英文':'看中文，默写英文';
     const next=index===list.length-1?'交卷前检查':'下一题';
     const demo=!this.writing&&!this.busy?'<div class="drill-actions">'+btn('sample',speaker+'听'+this.accentLabel+'示范','ghost','data-id="'+list[index].id+'"')+'</div>':'';
-    return '<section class="panel drill-card">'+steps+'<div class="prompt"><small>'+hint+'</small><h2>'+esc(promptText(list[index]))+'</h2></div>'+
+    return '<section class="panel drill-card'+(write&&this.touchPad?' pad-open':'')+'">'+steps+'<div class="prompt"><small>'+hint+'</small><h2>'+esc(promptText(list[index]))+'</h2></div>'+
       (this.oral?this.recorder():'')+demo+(write?field:'')+
       (this.combined&&!write&&index===0?'':'<div class="drill-bottom">'+btn('prev','上一题','secondary',busy+(index===0?' disabled':''))+
       (this.combined&&!write?'':
         ((this.writing||!this.takes[index])?btn('skip',this.writing?'不会写':'跳过','ghost',busy):'')+
         btn('next',next,'primary',busy+(!this.writing&&!this.takes[index]?' disabled':'')))+'</div>')+'</section>'+
-      '<p class="drill-hint">交卷后统一评分。'+(this.oral?'录音可在成绩页回听，离开后清除。':'按回车进入下一题。')+'</p>';
+      '<p class="drill-hint">交卷后统一评分。'+(this.oral?'录音可在成绩页回听，离开后清除。':this.touchPad?'用左右箭头移动光标。':'按回车进入下一题。')+'</p>';
   }
   recorder(){
     const {voice,index}=this,recorded=!!this.takes[index];
