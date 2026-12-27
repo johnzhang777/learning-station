@@ -1,10 +1,53 @@
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const chinaToday=(now=Date.now())=>new Date(now+8*3600000).toISOString().slice(0,10);
+const localKey = 'listening-checkins-v1:local';
+
+// The date and kind are also rendered in HTML attributes. Only copy the four
+// fields created by the check-in board, never request IDs or backup metadata.
+function cleanRecords(records, today = '2099-12-31') {
+  const clean = {};
+  if (!records || typeof records !== 'object' || Array.isArray(records)) return clean;
+  const tomorrow = Date.parse(today + 'T16:00:00Z');
+  for (const [date, record] of Object.entries(records)) {
+    if (!/^20\d{2}-\d{2}-\d{2}$/.test(date) || date > today || record?.date !== date) continue;
+    const parsed = new Date(date + 'T00:00:00Z');
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) continue;
+    const { id, kind, createdAt } = record;
+    if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) continue;
+    if (!['normal', 'makeup'].includes(kind) || !Number.isSafeInteger(createdAt) || createdAt <= 0 || createdAt >= tomorrow) continue;
+    clean[date] = { id, date, kind, createdAt };
+  }
+  return clean;
+}
+
+export function localCheckinBackup(storage, now = Date.now()) {
+  try {
+    const saved = JSON.parse((storage ?? globalThis.localStorage).getItem(localKey) || '{}');
+    return cleanRecords(saved.records, chinaToday(now));
+  } catch { return null; }
+}
+
+export function restoreLocalCheckins(records, storage, now = Date.now()) {
+  const incoming = cleanRecords(records, chinaToday(now));
+  if (!Object.keys(incoming).length) return true;
+  try {
+    storage ??= globalThis.localStorage;
+    const saved = JSON.parse(storage.getItem(localKey) || '{}');
+    const existing = cleanRecords(saved.records);
+    const additions = Object.keys(incoming).filter(date => !existing[date]);
+    if (additions.length) {
+      for (const date of additions) existing[date] = incoming[date];
+      storage.setItem(localKey, JSON.stringify({ records: existing, requestIds: saved.requestIds || {} }));
+    }
+    return true;
+  } catch { return false; }
+}
+
 const dayLabel=date=>`${Number(date.slice(5,7))}月${Number(date.slice(8,10))}日`;
 export class CheckinBoard{
   constructor({localOnly,owner,api,toast,storage=localStorage}){
     Object.assign(this,{localOnly,owner,api,toast,storage});this.key='listening-checkins-v1:'+owner;this.today=chinaToday();this.month=this.today.slice(0,7);this.records={};this.requestIds={};this.error='';
-    try{const saved=JSON.parse(storage.getItem(this.key)||'{}');this.records=saved.records||{};this.requestIds=saved.requestIds||{};}catch{}
+    try{const saved=JSON.parse(storage.getItem(this.key)||'{}');this.records=cleanRecords(saved.records);this.requestIds=saved.requestIds||{};}catch{}
   }
   save(){try{this.storage.setItem(this.key,JSON.stringify({records:this.records,requestIds:this.requestIds}));}catch{this.error='浏览器暂时无法保存签到记录。';}}
   async mount(root){this.root=root;root.addEventListener('click',e=>this.click(e));root.addEventListener('change',e=>{if(e.target.id==='checkin-month'){const month=e.target.value;if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)||month>this.today.slice(0,7)){e.target.value=this.month;return;}this.month=month;this.load();}});await this.load();}

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {pbkdf2Sync} from 'node:crypto';
 import {handle} from '../server/learning-api.js';
-import {CheckinBoard,chinaToday} from '../dist/checkins.js';
+import {CheckinBoard,chinaToday,localCheckinBackup,restoreLocalCheckins} from '../dist/checkins.js';
 const now=Date.parse('2026-11-07T16:00:01Z'),origin='https://checkin.example';
 const env={ACCOUNT_USERNAME:'testchild',ACCOUNT_PASSWORD_SALT:'ab'.repeat(16),ACCOUNT_PASSWORD_HASH:pbkdf2Sync('synthetic-checkin',Buffer.from('ab'.repeat(16),'hex'),120000,32,'sha256').toString('hex'),SESSION_SECRET:'cd'.repeat(32)};
 class KV{
@@ -65,4 +65,93 @@ test('local check-ins survive refresh without cloud calls; failed cloud retries 
   const restored=new CheckinBoard({localOnly:true,owner:'local',storage,toast:()=>{}});assert.equal(restored.records['2026-11-07'].kind,'makeup');assert.equal(restored.records['2026-11-08'].kind,'normal');
   const ids=[],cloud=new CheckinBoard({localOnly:false,owner:'testchild',storage,toast:()=>{},api:async(path,options)=>{const value=JSON.parse(options.body);ids.push(value.id);if(ids.length===1)throw Error('unavailable');return {today:'2026-11-08',record:{...value,kind:'normal',createdAt:now}};}});cloud.render=()=>{};cloud.today='2026-11-08';
   await cloud.sign('2026-11-08');assert.equal(cloud.records['2026-11-08'],undefined);await cloud.sign('2026-11-08');assert.equal(ids[0],ids[1]);assert.equal(cloud.records['2026-11-08'].kind,'normal');
+});
+
+const localKey = 'listening-checkins-v1:local';
+const localRecord = (date, kind, n) => ({ ...input(date, n), kind, createdAt: now });
+const localStorageFixture = initial => {
+  const saved = new Map(Object.entries(initial || {}));
+  return {
+    saved, writes: 0, reads: [],
+    getItem(key) { this.reads.push(key); return saved.get(key); },
+    setItem(key, value) { this.writes++; saved.set(key, value); }
+  };
+};
+
+test('local backup and restore preserve normal and makeup days, skip conflicts and never touch account records', () => {
+  const accountKey = 'listening-checkins-v1:testchild';
+  const today = localRecord('2026-11-08', 'normal', 1);
+  const previous = localRecord('2026-11-07', 'makeup', 2);
+  const old = localRecord('2026-11-06', 'makeup', 3);
+  const source = localStorageFixture({
+    [accountKey]: 'account',
+    [localKey]: JSON.stringify({ records: { [today.date]: today, [previous.date]: previous, [old.date]: old }, requestIds: { ignored: 'pending' } })
+  });
+  const backup = localCheckinBackup(source, now);
+  assert.deepEqual(backup, { [today.date]: today, [previous.date]: previous, [old.date]: old });
+  assert.deepEqual(source.reads, [localKey]);
+  assert.equal(source.writes, 0);
+  const kept = { ...old, id: 'a'.repeat(32), kind: 'normal', createdAt: now - 2 * 86400000 };
+  const requestIds = { '2026-11-03': 'b'.repeat(32) };
+  const target = localStorageFixture({
+    [accountKey]: 'account',
+    [localKey]: JSON.stringify({ records: { [kept.date]: kept }, requestIds })
+  });
+  assert.equal(restoreLocalCheckins(backup, target, now), true);
+  assert.equal(restoreLocalCheckins(backup, target, now), true);
+  assert.equal(target.writes, 1);
+  assert.deepEqual(target.reads, [localKey, localKey]);
+  assert.equal(target.saved.get(accountKey), 'account');
+  assert.deepEqual(JSON.parse(target.saved.get(localKey)), {
+    records: { [today.date]: today, [previous.date]: previous, [old.date]: kept }, requestIds
+  });
+});
+
+test('local check-in import validates the Beijing date, rejects malformed attributes and ignores extra data', () => {
+  const today = localRecord('2026-11-08', 'normal', 1);
+  const validLeapDay = { ...localRecord('2024-02-29', 'makeup', 2), createdAt: now - 86400000 };
+  const invalid = [
+    localRecord('2026-11-09', 'normal', 3),
+    localRecord('2026-02-29', 'makeup', 4),
+    localRecord('2026-11-06', 'normal" hidden="', 5),
+    localRecord('2026-11-05" hidden="', 'makeup', 6),
+    { ...localRecord('2026-11-04', 'makeup', 7), id: '<invalid>' },
+    { ...localRecord('2026-11-03', 'makeup', 8), createdAt: 'unknown' },
+    { ...localRecord('2026-11-01', 'makeup', 9), createdAt: now + 86400000 }
+  ];
+  const records = {
+    ...Object.fromEntries(invalid.map(record => [record.date, record])),
+    '2026-11-02': localRecord('2026-11-01', 'makeup', 9),
+    [today.date]: { ...today, note: '<invalid>' },
+    [validLeapDay.date]: validLeapDay
+  };
+  const source = localStorageFixture({ [localKey]: JSON.stringify({ records }) });
+  const target = localStorageFixture();
+  const expected = { [today.date]: today, [validLeapDay.date]: validLeapDay };
+  assert.deepEqual(localCheckinBackup(source, now), expected);
+  assert.deepEqual(localCheckinBackup(source, now - 2000), { [validLeapDay.date]: validLeapDay });
+  assert.equal(restoreLocalCheckins(records, target, now), true);
+  assert.deepEqual(JSON.parse(target.saved.get(localKey)).records, expected);
+  for (const storage of [source, target]) {
+    const board = new CheckinBoard({ localOnly: true, owner: 'local', storage, api: () => assert.fail('No cloud') });
+    board.month = '2026-11';
+    board.root = { isConnected: true };
+    board.render();
+    assert.doesNotMatch(board.root.innerHTML, /hidden=|<invalid>/);
+    assert.match(board.root.innerHTML, /checkin-kind normal/);
+  }
+});
+
+test('an older backup requires no storage access and storage failures never report a successful restore', () => {
+  const today = localRecord('2026-11-08', 'normal', 1);
+  const records = { [today.date]: today };
+  const disabled = { getItem() { throw Error('blocked'); } };
+  assert.equal(restoreLocalCheckins(undefined, disabled, now), true);
+  assert.equal(localCheckinBackup(disabled, now), null);
+  assert.equal(restoreLocalCheckins(records, disabled, now), false);
+  const storage = localStorageFixture();
+  assert.deepEqual(localCheckinBackup(storage, now), {});
+  storage.setItem = () => { throw Error('full'); };
+  assert.equal(restoreLocalCheckins(records, storage, now), false);
+  assert.equal(storage.saved.size, 0);
 });

@@ -11,23 +11,38 @@ async function decode(url,signal){
 // Only called after submission. The default path uses existing word MP3s.
 // Recordings never enter a URL, a request body or browser storage.
 export async function compareRound(list,takes,clips,accent,signal,read=decode,progress=()=>{}){
-  const sources=list.map(e=>clips[e.id]?.[accent]?.word?.src);
-  // Bound memory and work for month-long sets. Compare to the target
-  // and nearby alternatives without building a quadratic distance matrix.
-  const scores=[];
-  for(let offset=0;offset<list.length;offset+=5){
+  // Similar endings (room/broom) belong near one another, even if the quiz
+  // was shuffled. Break ties by ID and map every score back to its question.
+  const order=list.map((e,index)=>{
+    const ipa=(accent==='uk'?e.ipaUK:e.ipaUS)||'';
+    const key=Array.from(ipa.replace(/[\/ˈˌ.\s]/g,'')).reverse().join('')+'\0'+e.id;
+    return {index,key,src:clips[e.id]?.[accent]?.word?.src};
+  });
+  if(order.length>5)order.sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+  const n=list.length,scores=Array(n).fill(null),refs=[];
+  let graded=0;
+  for(let offset=0;offset<n;offset+=5){
     signal.throwIfAborted();
-    const refs=await Promise.all(sources.slice(offset,offset+5).map(async src=>{
+    const batch=await Promise.all(order.slice(offset,offset+5).map(async ({src})=>{
       if(!src)return null;
       try{return fingerprint(await read(src,signal));}catch{return null;}
     }));
     signal.throwIfAborted();
-    for(const [i,ref] of refs.entries()){
-      const pcm=takes[offset+i];
-      if(pcm&&!ref)throw Error('missing reference');
-      scores.push(pcm?similarity(fingerprint(pcm),ref,refs):null);
+    refs.push(...batch);
+    // Wait for two neighbours on the right across decode boundaries.
+    // At either end use the nearest full window of up to five references.
+    const ready=refs.length===n?n:refs.length-2;
+    while(graded<ready){
+      const {index}=order[graded],pcm=takes[index],ref=refs[graded];
+      if(pcm){
+        if(!ref)throw Error('missing reference');
+        const start=Math.max(0,Math.min(graded-2,n-5));
+        scores[index]=similarity(fingerprint(pcm),ref,refs.slice(start,start+5));
+      }
+      graded++;
+      if(graded>=5)refs[graded-5]=null;
+      if(n>5&&(graded%5===0||graded===n))progress(graded);
     }
-    if(list.length>5)progress(scores.length);
   }
   return scores;
 }

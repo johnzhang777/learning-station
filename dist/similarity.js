@@ -52,7 +52,7 @@ export function distance(a,b){
 export function similarity(take,reference,others=[]){
   if(!take||!reference)return null;
   const gap=distance(take,reference);
-  const best=others.reduce((d,other)=>other?Math.min(d,distance(take,other)):d,gap);
+  const best=others.reduce((d,other)=>other&&other!==reference?Math.min(d,distance(take,other)):d,gap);
   // Penalise a clearly better match to a different word in the same set.
   const loss=32*gap+55*Math.max(0,gap-.52)+155*Math.max(0,gap-best-.015);
   return Math.max(0,Math.min(100,Math.round(100-loss)));

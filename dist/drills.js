@@ -26,8 +26,8 @@ const date=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
 const tab=(label,active,attr)=>'<button type="button" '+attr+' aria-pressed="'+active+'">'+label+'</button>';
 
 export class Drills {
-  constructor({root,course,day,reviewGroup,mode,notebookView,href,clips,sync,accent,rate,toast,label,local}){
-    Object.assign(this,{root,course,day,reviewGroup,href,clips,sync,accent,rate,toast,label,local});
+  constructor({root,course,day,reviewGroup,mode,notebookView,href,clips,sync,accent,rate,toast,label,local,onGraded}){
+    Object.assign(this,{root,course,day,reviewGroup,href,clips,sync,accent,rate,toast,label,local,onGraded});
     this.accent=accent==='uk'?'uk':'us';
     this.mode=mode==='reading'?'reading':'dictation';
     this.touchPad=useSpellingPad();
@@ -62,11 +62,11 @@ export class Drills {
   refresh(){
     if(!this.disposed&&this.view==='book')this.draw();
   }
-  begin(list,mode,retry){
+  begin(list,mode,retry,repeat=false){
     if(!list.length)return;
     this.takes?.fill(null);
-    if(this.reviewGroup&&!retry)list=shuffleReview(list);
-    this.mode=mode;this.view='quiz';this.retry=retry;
+    if(this.reviewGroup&&!this.reviewGroup.fixedOrder&&!retry)list=shuffleReview(list);
+    this.mode=mode;this.view='quiz';this.retry=retry;this.repeat=repeat;this.resultHeader='';
     this.combined=mode==='dictation'&&!retry;
     this.list=list;
     this.answers=list.map(()=>null);
@@ -78,6 +78,12 @@ export class Drills {
   get writing(){return this.mode==='dictation';}
   get oral(){return this.combined||!this.writing;}
   get busy(){return this.view==='marking'||this.voice.phase!=='ready';}
+  get hasUnsubmitted(){
+    return !this.disposed&&(this.view==='marking'||this.view==='quiz'&&(
+      ['recording','processing'].includes(this.voice.phase)||
+      this.takes.some(Boolean)||this.answers.some(text=>text?.trim())
+    ));
+  }
   canWrite(i){return this.writing&&(!this.oral||!!this.takes[i]);}
   writeAnswer(text){
     if(this.view!=='quiz'||this.confirm||this.busy||!this.canWrite(this.index))return;
@@ -176,10 +182,23 @@ export class Drills {
     this.rounds=rounds;
     this.sync.changeMany(changes);
     this.saved={...this.sync.fields};
-    this.view='result';this.draw();this.scroll();
+    this.view='result';
+    // Only a submission advances a group. Repainting or discarding a score
+    // must keep the existing navigation without marking the group again.
+    if(this.onGraded){
+      const {list,retry,repeat,reviewGroup}=this;
+      try{
+        const header=this.onGraded({rounds,list,retry,repeat,reviewGroup,changes});
+        this.resultHeader=typeof header==='string'?header:'';
+      }catch{
+        this.toast('本次成绩已生成，练习进度更新失败。');
+      }
+    }
+    this.draw();this.scroll();
   }
   grade(){
-    return gradeDay(this.list,this.writing?this.answers:null,this.oral?this.scores:null,this.before);
+    return gradeDay(this.list,this.writing?this.answers:null,this.oral?this.scores:null,this.before,
+      Date.now(),this.reviewGroup?.type==='smart'&&!this.retry&&!this.repeat);
   }
   discard(i){
     if(this.view!=='result'||this.rounds.reading?.rows[i]?.ok!==false)return;
@@ -202,7 +221,10 @@ export class Drills {
     this.root.querySelector('h1')?.focus({preventScroll:true});
   }
   updateDots(){
-    this.root.querySelectorAll('[data-index]').forEach((b,i)=>b.classList.toggle('done',this.answered(i)&&(!this.oral||!!this.takes[i])));
+    this.root.querySelectorAll('[data-drill="jump"]').forEach(b=>{
+      const i=Number(b.dataset.index);
+      b.classList.toggle('done',this.answered(i)&&(!this.oral||!!this.takes[i]));
+    });
   }
   action(event){
     const el=event.target.closest('[data-drill]');
@@ -222,7 +244,7 @@ export class Drills {
     if(cmd==='listen-own'&&this.view==='result'){
       this.stopAudio();this.voice.play(this.takes[Number(el.dataset.index)]);return;
     }
-    if(cmd==='again')return this.begin(this.list,this.mode,this.retry);
+    if(cmd==='again')return this.begin(this.list,this.mode,this.retry,true);
     if(cmd==='discard')return this.discard(Number(el.dataset.index));
     if(cmd==='missed'){
       const mode=el.dataset.mode;
@@ -335,7 +357,7 @@ export class Drills {
     const summary='<section class="panel drill-report"><div class="day-scores">'+Object.entries(rounds).reverse().map(score).join('')+'</div>'+
       (rounds.reading?'<p class="score-note">'+(this.method==='light'?'朗读按示范音频相似度估算':'朗读按音素匹配度估算')+'，'+PASS+' 分起通过。未听清不计分，误判可在下方取消。</p>':'')+
       '<div class="drill-actions">'+actions+btn('again','再来一轮',actions?'secondary':'primary')+toBook+'</div></section>';
-    return summary+(this.takes.some(Boolean)?'<p class="drill-hint">录音仅在本机回放。离开本页或开始下一轮后，录音会清除。</p>':'')+
+    return (this.resultHeader||'')+summary+(this.takes.some(Boolean)?'<p class="drill-hint">录音仅在本机回放。离开本页或开始下一轮后，录音会清除。</p>':'')+
       '<div class="drill-list result-rows">'+list.map((e,i)=>{
       const s=rounds.reading?.rows[i],d=rounds.dictation?.rows[i];
       const spoken=s?'<div class="'+(s.ok===false?'retry':'')+'">朗读 · '+(s.score===null?'未评分':s.score+' 分')+
@@ -348,7 +370,7 @@ export class Drills {
         '<div class="result-audio">'+own+demo+'</div></article>';
     }).join('')+'</div>'+this.syncNote();
   }
-  syncNote(){return '<p class="drill-hint" id="drill-sync" role="status">'+esc(this.local?'本机学习模式 · 练习记录仅保存在此设备。':this.sync.message)+'</p>';}
+  syncNote(){return '<p class="drill-hint" id="drill-sync" role="status">'+esc(this.sync?.storageError||(this.local?'本机学习模式 · 练习记录仅保存在此设备。':this.sync.message))+'</p>';}
   word(e){
     return '<div class="drill-word"><strong lang="en">'+esc(e.word)+'</strong><small>'+esc(e.meaning)+' · Day '+e.day+'</small></div>';
   }
