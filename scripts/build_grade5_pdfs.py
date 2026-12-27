@@ -48,7 +48,7 @@ class Book:
         self.y=H-57
         self.draw(title+('（续）' if continued else ''),'ZHB',18,24,gap=4)
         if subtitle:self.draw(subtitle,'ZH',9.5,13,color=MUTED,gap=7)
-        c.setFont('EN',8);c.setFillColor(MUTED);c.drawString(M,23,'study4better.cloud-ip.cc')
+        c.setFont('EN',8);c.setFillColor(MUTED);c.drawString(M,23,'study.tq.abrdns.com')
         c.drawRightString(W-M,23,str(self.page));self.content_top=self.y
     def paragraph(self,text,font='ZH',size=11,leading=None,color=INK,width=WIDTH):
         p=Paragraph(text,style(font,size,leading,color));_,height=p.wrap(width,H)
@@ -119,7 +119,7 @@ def title_pages(book,data,companion=False):
     book.draw('陪读版：短文中文、理解题答案与词汇回顾参考。' if companion else 'A4打印版：每日词卡、周月回顾、短文与练习。',size=12,leading=18,gap=15)
     book.draw('网页可听单词、两句例句、整篇短文及逐句音频，支持英式与美式。',size=12,leading=18,gap=15)
     route=data['id'].split('-',2)[-1]+'/english' if args.grade==6 else 'library'
-    book.draw('https://www.study4better.cloud-ip.cc/?local=1#/'+route,'EN',10,15,gap=20)
+    book.draw('https://study.tq.abrdns.com/?local=1#/'+route,'EN',10,15,gap=20)
     book.draw('姓名：____________________　班级：____________________',size=12,leading=18,gap=20)
     if args.grade==6:
         book.draw(data['textbook'],size=11,leading=16,color=MUTED)
