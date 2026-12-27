@@ -1,4 +1,5 @@
 import {validDrill,READING_PASS} from './course-schema.js';
+import {nextSchedule} from './smart-review.js';
 
 export const PASS=READING_PASS;
 export const fieldName=(mode,id)=>(mode==='dictation'?'d:':'s:')+id;
@@ -70,12 +71,13 @@ export function gradeRound(mode,entries,answers){
   const score=marked.length?Math.round(marked.reduce((sum,r)=>sum+r.score,0)/marked.length):null;
   return {rows,score,count:marked.length,missed:marked.filter(r=>!r.ok)};
 }
-export function recordRound(mode,round,fields,now=Date.now()){
+export function recordRound(mode,round,fields,now=Date.now(),smart=false){
   const changes={};
   for(const {entry,ok,score,answer} of round.rows){
     if(ok===null)continue;
     const key=fieldName(mode,entry.id),old=fields[key]?.value;
-    const next={score,misses:Math.min(99999,(old?.misses||0)+(ok?0:1)),lastMiss:ok?old?.lastMiss||0:now};
+    const next={score,misses:Math.min(99999,(old?.misses||0)+(ok?0:1)),lastMiss:ok?old?.lastMiss||0:now,
+      ...nextSchedule(old,ok,now,smart&&mode==='dictation')};
     if(mode==='dictation'){
       const spelling=ok?old?.spelling:normalize(answer);
       if(spelling&&/^[a-z '-]{1,40}$/.test(spelling))next.spelling=spelling;
@@ -91,12 +93,12 @@ export function notebook(entries,fields,mode,corrected=false){
 }
 
 // The two skills share a single submission but never overwrite each other.
-export function gradeDay(list,spellings,scores,fields,now=Date.now()){
+export function gradeDay(list,spellings,scores,fields,now=Date.now(),smart=false){
   const changes={},rounds={};
   if(spellings)rounds.dictation=gradeRound('dictation',list,spellings);
   if(scores)rounds.reading=gradeRound('reading',list,scores);
   for(const [mode,round] of Object.entries(rounds)){
-    Object.assign(changes,recordRound(mode,round,fields,now));
+    Object.assign(changes,recordRound(mode,round,fields,now,smart));
   }
   return {rounds,changes};
 }

@@ -26,7 +26,13 @@ export function validDrill(name,v){
   if(v===null)return isDrillField(name)&&name.startsWith('s:');
   if(!isDrillField(name)||!v||typeof v!=='object'||Array.isArray(v))return false;
   const spell=name.startsWith('d:');
-  return Object.keys(v).every(k=>['score','misses','lastMiss','spelling'].includes(k)) &&
+  // Pre-v1.3 records are valid without scheduling metadata.
+  const scheduled = v.day !== undefined || v.stage !== undefined || v.smart !== undefined;
+  if (scheduled && !(Number.isInteger(v.day) && v.day>=0 && v.day<=47482 &&
+      Number.isInteger(v.stage) && v.stage>=0 && v.stage<=5 &&
+      (v.stage>0)===(v.score>=(spell?100:READING_PASS)) &&
+      (v.smart===undefined || (spell && v.smart===true)))) return false;
+  return Object.keys(v).every(k=>['score','misses','lastMiss','spelling','day','stage','smart'].includes(k)) &&
     Number.isInteger(v.score)&&v.score>=0&&v.score<=100&&(!spell||v.score===0||v.score===100) &&
     Number.isInteger(v.misses)&&v.misses>=0&&v.misses<=99999 &&
     Number.isSafeInteger(v.lastMiss)&&v.lastMiss>=0&&v.lastMiss<4102444800000 &&
