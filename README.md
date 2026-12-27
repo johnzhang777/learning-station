@@ -66,7 +66,7 @@
 
 开发者在留言板展开“开发者回复”，输入开发者密码验证后回复。密码通过 Node.js 原生 PBKDF2-SHA256（600000 次、32 字节随机盐）校验，私有 KV 只保存加盐校验值。浏览器不保存密码；Edge 发出与本次输入绑定的 AES-GCM 加密票据，Node 验证后返回短期证明，Edge 签发独立的 1 小时 HttpOnly Cookie。旧管理码停用；更换密码会让旧开发者会话和证明失效。
 
-维护命令：运行 `node scripts/setup-feedback-password.mjs`，通过隐藏标准输入生成 `.private/feedback-password-verifier.json`（不含明文密码）；再运行 `python scripts/apply-feedback-password.py --origin https://www.study4better.cloud-ip.cc` 将校验值写入现有私有 KV。配置请求由既有会话密钥签名，无需增加环境变量。不要把密码放在命令参数、脚本、日志或仓库中。
+维护命令：运行 `node scripts/setup-feedback-password.mjs`，通过隐藏标准输入生成 `.private/feedback-password-verifier.json`（不含明文密码）；再运行 `python scripts/apply-feedback-password.py --origin https://study.tq.abrdns.com` 将校验值写入现有私有 KV。配置请求由既有会话密钥签名，无需增加环境变量。不要把密码放在命令参数、脚本、日志或仓库中。
 
 只使用开发者身份时，可先通过 `?local=1#/settings` 打开设置，再按同样方式进入；留言服务仍独立验证管理身份。
 
